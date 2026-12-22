@@ -69,6 +69,7 @@
 
 .metric-grid .metric-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 9px;
   min-width: 0;
@@ -254,6 +255,7 @@
 
 .metric-grid .metric-foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -375,12 +377,14 @@
 
 .metric-grid .pump-controls {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   margin-top: 10px;
 }
 
 .metric-grid .pump-controls button {
-  flex: 1;
+  flex: 1 1 68px;
+  min-width: 0;
   padding: 5px 8px;
   color: var(--mc-text-muted);
   background: var(--mc-surface-soft);
@@ -527,6 +531,48 @@
   50% { opacity: 0.82; }
 }
 
+@media (max-width: 1500px) and (min-width: 1281px) {
+  .metric-grid {
+    gap: 12px;
+  }
+
+  .metric-grid .panel {
+    padding: 14px;
+  }
+
+  .metric-grid .metric-body,
+  .metric-grid .tank-body,
+  .metric-grid .pump-body {
+    gap: 10px;
+  }
+
+  .metric-grid .moisture-gauge {
+    width: 84px;
+    height: 84px;
+    flex-basis: 84px;
+  }
+
+  .metric-grid .gauge-inner strong {
+    font-size: 22px;
+  }
+
+  .metric-grid .tank-visual {
+    width: 52px;
+    height: 90px;
+    flex-basis: 52px;
+  }
+
+  .metric-grid .pump-orb {
+    width: 68px;
+    height: 68px;
+    flex-basis: 68px;
+  }
+
+  .metric-grid .metric-value {
+    font-size: 22px;
+  }
+}
+
 @media (max-width: 1280px) {
   .metric-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -538,11 +584,20 @@
     grid-template-columns: minmax(0, 1fr);
     gap: 12px;
   }
+
+  .metric-grid .panel {
+    min-height: auto;
+  }
 }
 
 @media (max-width: 480px) {
   .metric-grid .panel {
     padding: 16px;
+  }
+
+  .metric-grid .metric-body {
+    flex-wrap: wrap;
+    gap: 12px;
   }
 
   .metric-grid .moisture-gauge {

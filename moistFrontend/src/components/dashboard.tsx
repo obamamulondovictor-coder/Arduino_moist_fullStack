@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { Toaster } from "sileo";
 import LeftNavbar from "./leftNavbar";
 import HelpPage from "./pages/helpSupport";
 import SettingPage from "./pages/setting";
@@ -10,6 +11,14 @@ import ProfilePage from "./pages/profile";
 
 export default function Dashboard({ initialPage }: { initialPage: string }) {
   const [activePage, setActivePage] = useState<string>(initialPage || "main");
+  const [mobileOpen, setMobileOpen] = useState<boolean>(false);
+  const mainRef = useRef<HTMLElement>(null);
+
+  const navigate = (page: string) => {
+    setActivePage(page);
+    setMobileOpen(false);
+    mainRef.current?.scrollTo({ top: 0 });
+  };
 
   const renderPage = () => {
     if (activePage === "main") {
@@ -33,7 +42,7 @@ export default function Dashboard({ initialPage }: { initialPage: string }) {
 
   return (
     <div
-      className="relative flex w-full min-h-screen items-center justify-center overflow-hidden bg-cover bg-center p-3 md:p-4"
+      className="relative flex min-h-screen w-full items-start justify-center overflow-x-clip bg-cover bg-center p-0 md:items-center md:p-3 lg:p-4"
       style={{ backgroundImage: "url('/greens.png')" }}
     >
       <div
@@ -41,17 +50,27 @@ export default function Dashboard({ initialPage }: { initialPage: string }) {
         style={{ background: "var(--app-veil)" }}
       />
 
+      <Toaster position="bottom-right" />
+
       <div
-        className="relative z-10 flex h-full max-h-[92vh] w-full max-w-7xl overflow-hidden rounded-[24px] backdrop-blur-[18px] transition-colors duration-300"
+        className="relative z-10 flex min-h-screen w-full max-w-7xl flex-col overflow-hidden md:h-[92vh] md:min-h-0 md:flex-row md:rounded-[24px] backdrop-blur-[18px] transition-colors duration-300"
         style={{
           background: "var(--shell-bg)",
           border: "1px solid var(--shell-border)",
           boxShadow: "var(--shell-shadow)",
         }}
       >
-        <LeftNavbar activePage={activePage} setActivePage={setActivePage} />
+        <LeftNavbar
+          activePage={activePage}
+          setActivePage={navigate}
+          mobileOpen={mobileOpen}
+          setMobileOpen={setMobileOpen}
+        />
 
-        <main className="relative flex-1 overflow-y-auto p-4 md:p-6 text-[var(--text)] transition-colors duration-300">
+        <main
+          ref={mainRef}
+          className="relative min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-3 sm:p-4 md:p-6 text-[var(--text)] transition-colors duration-300"
+        >
           {renderPage()}
         </main>
       </div>

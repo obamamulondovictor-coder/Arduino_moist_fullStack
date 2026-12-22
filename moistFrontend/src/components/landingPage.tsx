@@ -5,8 +5,10 @@ import "../styles/landing.style.css";
 import { Link } from "react-router";
 import { FaArrowRight, FaPhoneAlt } from "react-icons/fa";
 import { sileo, Toaster } from "sileo";
+import { useTheme } from "../hooks/useTheme";
 
 export default function LandingPage() {
+  const { isDark } = useTheme();
   const [isMobile, setIsMobile] = useState<boolean>(window.innerWidth < 640);
   const [deskTopPos, setDeskTopPos] = useState<"bottom-left" | "top-center" | "bottom-center" | "bottom-right">("bottom-left");
   const [tourButton, setTourButton] = useState<boolean>(false);
@@ -30,17 +32,15 @@ export default function LandingPage() {
     const targetPos: "bottom-left" | "top-center" | "bottom-center" | "bottom-right" = isMobile ? "top-center" : "bottom-right";
     setDeskTopPos(targetPos);
 
-    const mode: string = localStorage.getItem("theme") || "white";
-
     sileo.info({
       title: "Project In Progress",
       description:
-        "Smart irrigation and soil moisture monitoring system. Static demo pages are ready for further integration.",
+        "Smart irrigation and soil moisture monitoring system. Open the app to view live backend data.",
       position: targetPos,
-      fill: mode === "dark" ? "#0f172a" : "#ffffff",
+      fill: isDark ? "#0f172a" : "#ffffff",
       styles: {
-        title: mode === "dark" ? "text-white!" : "text-gray-900!",
-        description: mode === "dark" ? "text-white/75! break-words!" : "text-gray-600! break-words!",
+        title: isDark ? "text-white!" : "text-gray-900!",
+        description: isDark ? "text-white/75! break-words!" : "text-gray-600! break-words!",
       },
     });
   }
@@ -49,15 +49,13 @@ export default function LandingPage() {
     const targetPos: "bottom-left" | "top-center" | "bottom-center" | "bottom-right" = "top-center";
     setDeskTopPos(targetPos);
 
-    const mode: string = localStorage.getItem("theme") || "white";
-
     sileo.success({
       title: "Contact Information",
       icon: <FaPhoneAlt className="size-3.5" />,
       position: targetPos,
-      fill: mode === "dark" ? "#0f172a" : "#ffffff",
+      fill: isDark ? "#0f172a" : "#ffffff",
       styles: {
-        title: mode === "dark" ? "text-white!" : "text-gray-900!",
+        title: isDark ? "text-white!" : "text-gray-900!",
         // container: "w-[92vw]! max-w-[400px]! mx-auto!",
       },
       description: (
@@ -135,8 +133,9 @@ export default function LandingPage() {
         flex flex-col
         gap-6 sm:gap-8 lg:gap-10
         p-6 sm:p-10 lg:p-15
+        pb-24 sm:pb-10
         bg-image
-        min-h-screen w-full
+        min-h-screen w-full min-w-0 overflow-x-clip
       "
     >
       {/* Renders the active toast position dynamically */}
@@ -149,7 +148,7 @@ export default function LandingPage() {
         className="
           text-4xl sm:text-5xl lg:text-6xl
           font-sans font-medium text-white
-          leading-wide
+          leading-normal
         "
       >
         <p>Smart Agriculture</p>
@@ -282,7 +281,7 @@ export default function LandingPage() {
         <button
           onClick={handleNavigation}
           className="
-            fixed bottom-5 right-5 z-40
+            fixed bottom-4 right-4 sm:bottom-5 sm:right-5 z-40
             inline-flex items-center gap-2
             px-4 py-2.5 rounded-full
             bg-emerald-950/90 hover:bg-emerald-900

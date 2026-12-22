@@ -1,60 +1,36 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { DeviceSnapshot, IrrigationSettings } from "../types.ts";
+import type { DeviceSnapshot } from "../types.ts";
+import { emptySnapshot, type BackendDevice } from "../lib/defaults.ts";
 import {
   fetchDevices,
+  fetchLatestReadings,
   fetchSnapshot,
   subscribeToDeviceEvents,
   type DeviceStreamEvent,
 } from "../services/api.ts";
 
-export interface BackendDevice {
-  device_id: string;
-  device_name: string;
-  ip_address: string | null;
-  operating_mode: string;
-  pump_state: string;
-  location: string | null;
-  status: string;
-  registered_at: string;
-}
+export type { BackendDevice } from "../lib/defaults.ts";
 
-const DEFAULT_SETTINGS: IrrigationSettings = {
-  startThreshold: 30,
-  stopThreshold: 45,
-  maxRuntimeSeconds: 90,
-  cooldownSeconds: 60,
-  minTankLevel: 12,
-  staleAfterSeconds: 30,
-};
-
-function emptySnapshot(deviceId: string, deviceName = "North field node"): DeviceSnapshot {
-  return {
-    telemetry: {
-      deviceId,
-      soilMoisture: null,
-      airTemperature: null,
-      airHumidity: null,
-      tankLevel: null,
-      sensorValid: false,
-      signalStrength: 0,
-      timestamp: Date.now(),
-    },
-    pumpStatus: "UNKNOWN",
-    mode: "AUTO",
-    online: false,
-    pumpStartedAt: null,
-    cooldownUntil: null,
-    fault: null,
-    faultAt: null,
-    settings: DEFAULT_SETTINGS,
-    alerts: [],
-    events: [],
-    history: [],
-    lastSync: null,
-    controlReason: "Connecting to the irrigation controller",
-    firmware: "--",
-    deviceName,
-  };
+function devicesFromReadings(
+  readings: { device_id: string; device_name: string | null; mode: string; created_at: string }[],
+): BackendDevice[] {
+  const seen = new Set<string>();
+  const rows: BackendDevice[] = [];
+  for (const reading of readings) {
+    if (seen.has(reading.device_id)) continue;
+    seen.add(reading.device_id);
+    rows.push({
+      device_id: reading.device_id,
+      device_name: reading.device_name || reading.device_id,
+      ip_address: null,
+      operating_mode: reading.mode,
+      pump_state: "UNKNOWN",
+      location: null,
+      status: "active",
+      registered_at: reading.created_at,
+    });
+  }
+  return rows;
 }
 
 export function useDeviceSnapshot() {
@@ -81,8 +57,12 @@ export function useDeviceSnapshot() {
     let cancelled = false;
     const load = async () => {
       try {
-        const rows = await fetchDevices();
-        if (!cancelled) setDevices(rows);
+        const [registered, latest] = await Promise.all([
+          fetchDevices(),
+          fetchLatestReadings(),
+        ]);
+        if (cancelled) return;
+        setDevices(registered.length > 0 ? registered : devicesFromReadings(latest));
       } catch {
         if (!cancelled) setDevices([]);
       }
@@ -115,7 +95,7 @@ export function useDeviceSnapshot() {
                 online: false,
                 controlReason: "Backend unavailable — showing the last database reading.",
               }
-            : previous,
+            : emptySnapshot(deviceId, "Backend unavailable"),
         );
       }
     };
