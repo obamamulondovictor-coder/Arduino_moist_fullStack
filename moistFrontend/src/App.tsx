@@ -2,6 +2,7 @@ import { Routes, Route } from "react-router";
 import LandingPage from "./components/landingPage";
 import Dashboard from "./components/dashboard";
 import SessionGate from "./components/sessionGate";
+import AuthCallback from "./components/authCallback";
 
 function gated(initialPage: string) {
   return (
@@ -15,6 +16,7 @@ export default function App() {
   return (
     <Routes>
       <Route path="/" element={<LandingPage />} />
+      <Route path="/auth/callback" element={<AuthCallback />} />
       <Route path="/dashboard" element={gated("main")} />
       <Route path="/device" element={gated("device")} />
       <Route path="/analytics" element={gated("analytic")} />

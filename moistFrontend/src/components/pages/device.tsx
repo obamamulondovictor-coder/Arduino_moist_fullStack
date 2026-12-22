@@ -82,6 +82,7 @@ export default function DevicePage() {
                 <tr className="text-left text-xs text-[var(--text-muted)] border-b border-[var(--border)]">
                   <th className="py-3 pr-3 whitespace-nowrap">Device ID</th>
                   <th className="py-3 pr-3 whitespace-nowrap">Name</th>
+                  <th className="py-3 pr-3 whitespace-nowrap">Owner</th>
                   <th className="py-3 pr-3 whitespace-nowrap">Location</th>
                   <th className="py-3 pr-3 whitespace-nowrap">Status</th>
                   <th className="py-3 pr-3 whitespace-nowrap">Moisture</th>
@@ -96,7 +97,8 @@ export default function DevicePage() {
                     <tr key={device.device_id} className="border-b border-[var(--border)] last:border-0">
                       <td className="py-3 pr-3 font-medium whitespace-nowrap">{device.device_id}</td>
                       <td className="py-3 pr-3 whitespace-nowrap">{device.device_name || "-"}</td>
-                      <td className="py-3 pr-3 whitespace-nowrap">{device.location || "-"}</td>
+                      <td className="py-3 pr-3 whitespace-nowrap">{device.owner_name || device.owner_user_id || "-"}</td>
+                      <td className="py-3 pr-3 whitespace-nowrap">{device.location_label || device.location || "-"}</td>
                       <td className="py-3 pr-3 whitespace-nowrap">
                         <span className={device.status === "active" ? "text-[var(--accent)]" : "text-[var(--danger)]"}>{device.status}</span>
                       </td>

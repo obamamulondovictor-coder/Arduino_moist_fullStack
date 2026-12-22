@@ -72,12 +72,31 @@ export default function AnalyticsPage() {
             {devices.length === 0 ? <option value="">No devices</option> : null}
             {devices.map((d: BackendDevice) => (
               <option key={d.device_id} value={d.device_id} className="text-black">
-                {d.device_name || d.device_id}
+                {[d.device_name || d.device_id, d.owner_name || d.owner_user_id, d.location_label || d.location]
+                  .filter(Boolean)
+                  .join(" · ")}
               </option>
             ))}
           </select>
         </div>
       </div>
+
+      {(() => {
+        const selected = devices.find((d: BackendDevice) => d.device_id === activeDevice);
+        if (!selected) return null;
+        return (
+          <div className="flex flex-wrap gap-x-5 gap-y-1 text-xs text-[var(--text-muted)] mb-4 break-words">
+            {selected.device_name ? <span><strong>Name:</strong> {selected.device_name}</span> : null}
+            {selected.owner_name || selected.owner_user_id ? (
+              <span><strong>Owner:</strong> {selected.owner_name || selected.owner_user_id}</span>
+            ) : null}
+            {selected.location_label || selected.location ? (
+              <span><strong>Location:</strong> {selected.location_label || selected.location}</span>
+            ) : null}
+            {selected.mac_address ? <span><strong>MAC:</strong> {selected.mac_address}</span> : null}
+          </div>
+        );
+      })()}
 
       {error ? <p className="text-sm text-red-300 mb-4">{error}</p> : null}
 

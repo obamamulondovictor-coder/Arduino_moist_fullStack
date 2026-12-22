@@ -2,13 +2,32 @@ import type { DeviceSnapshot, IrrigationSettings } from "../types.ts";
 
 export interface BackendDevice {
   device_id: string;
+  mac_address?: string | null;
   device_name: string;
   ip_address: string | null;
   operating_mode: string;
   pump_state: string;
   location: string | null;
+  location_label?: string | null;
+  owner_user_id?: string | null;
+  owner_name?: string | null;
+  firmware_version?: string | null;
+  last_seen?: string | null;
+  last_seen_at?: string | null;
   status: string;
   registered_at: string;
+}
+
+export interface FirmwareRelease {
+  version: string;
+  blobUrl: string;
+  sha256: string;
+  minFlashMB: number;
+  supportedChip: string;
+}
+
+export interface RegisteredDevice extends BackendDevice {
+  owner?: { id: string | null; name: string | null };
 }
 
 export interface LatestReading {

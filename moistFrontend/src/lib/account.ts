@@ -1,4 +1,7 @@
+import { SESSION_TOKEN_KEY } from "./authSync";
+
 export interface Account {
+  userId: string;
   fullName: string;
   role: string;
   email: string;
@@ -6,6 +9,8 @@ export interface Account {
   farm: string;
   location: string;
   joinedAt: string;
+  avatarUrl?: string | null;
+  provider?: string;
 }
 
 export const ACCOUNT_KEY = "agrisense-account";
@@ -14,43 +19,48 @@ export const ACCOUNT_EVENT = "agrisense-account-change";
 export const RELATED_KEYS = ["agrisense-settings", "searchValue"];
 
 export const DEFAULT_ACCOUNT: Account = {
-  fullName: "Obama Mulondo Victor",
+  userId: "",
+  fullName: "",
   role: "Administrator",
-  email: "obamamulondo6@gmail.com",
-  phone: "+250 787 880 064",
+  email: "",
+  phone: "",
   farm: "AgriSense Smart Irrigation",
-  location: "Rwanda",
+  location: "",
   joinedAt: new Date().toISOString(),
 };
 
 export function readAccount(): Account | null {
   try {
     const raw = localStorage.getItem(ACCOUNT_KEY);
-    if (!raw) return { ...DEFAULT_ACCOUNT };
+    if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<Account>;
     return {
-      fullName: parsed.fullName || DEFAULT_ACCOUNT.fullName,
+      userId: parsed.userId || "",
+      fullName: parsed.fullName || "",
       role: parsed.role || DEFAULT_ACCOUNT.role,
-      email: parsed.email || DEFAULT_ACCOUNT.email,
-      phone: parsed.phone || DEFAULT_ACCOUNT.phone,
+      email: parsed.email || "",
+      phone: parsed.phone || "",
       farm: parsed.farm || DEFAULT_ACCOUNT.farm,
-      location: parsed.location || DEFAULT_ACCOUNT.location,
+      location: parsed.location || "",
       joinedAt: parsed.joinedAt || DEFAULT_ACCOUNT.joinedAt,
+      avatarUrl: parsed.avatarUrl || null,
+      provider: parsed.provider || "session",
     };
   } catch {
-    return { ...DEFAULT_ACCOUNT };
+    return null;
   }
 }
 
 export function readSession(): { authenticated: boolean; wasDeleted: boolean } {
   try {
     const session = localStorage.getItem(SESSION_KEY);
+    const token = localStorage.getItem(SESSION_TOKEN_KEY);
     return {
-      authenticated: session !== "signed-out" && session !== "deleted",
+      authenticated: Boolean(token) && session !== "signed-out" && session !== "deleted",
       wasDeleted: session === "deleted",
     };
   } catch {
-    return { authenticated: true, wasDeleted: false };
+    return { authenticated: false, wasDeleted: false };
   }
 }
 

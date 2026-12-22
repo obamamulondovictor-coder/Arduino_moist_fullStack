@@ -1,10 +1,11 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router";
-import { Check, LogOut, Moon, Pencil, Sun, Trash2, X } from "lucide-react";
+import { Check, LogOut, Moon, Pencil, ShieldOff, Sun, Trash2, X } from "lucide-react";
 import { sileo } from "sileo";
 import { getInitials, type Account } from "../../lib/account";
 import { useAccount } from "../../hooks/accountContext";
 import { useTheme } from "../../hooks/useTheme";
+import { logoutAllSessions } from "../../services/api";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -14,11 +15,12 @@ export default function ProfilePage() {
   const { theme, isDark, setTheme } = useTheme();
   const [editing, setEditing] = useState<boolean>(false);
   const [form, setForm] = useState<Account>(() => account ?? {
+    userId: "",
     fullName: "",
     role: "Administrator",
     email: "",
     phone: "",
-    farm: "",
+    farm: "AgriSense Smart Irrigation",
     location: "",
     joinedAt: new Date().toISOString(),
   });
@@ -69,6 +71,20 @@ export default function ProfilePage() {
     navigate("/");
   };
 
+  const handleLogOutEverywhere = async () => {
+    try {
+      await logoutAllSessions();
+    } catch {
+      // still clear local session if the server is unreachable
+    }
+    logOut();
+    sileo.success({
+      title: "Signed out everywhere",
+      description: "All devices and browser tabs have been signed out.",
+    });
+    navigate("/");
+  };
+
   const handleDelete = () => {
     if (confirmText.trim().toUpperCase() !== "DELETE") return;
     deleteAccount();
@@ -100,7 +116,9 @@ export default function ProfilePage() {
           </div>
           <h2 className="text-lg font-semibold break-words">{account?.fullName || "Guest"}</h2>
           <p className="text-sm text-[var(--text-muted)]">{account?.role || "User"}</p>
-          <span className="mt-3 text-xs px-3 py-1 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] border border-emerald-400/30">Active</span>
+          <span className="mt-3 text-xs px-3 py-1 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] border border-emerald-400/30">
+            {account?.provider ? `Active · ${account.provider}` : "Active"}
+          </span>
           {account?.joinedAt ? (
             <p className="text-xs text-[var(--text-soft)] mt-3">
               Joined {new Date(account.joinedAt).toLocaleDateString()}
@@ -216,6 +234,22 @@ export default function ProfilePage() {
             className="flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface-soft)] px-4 py-2 text-sm font-semibold text-[var(--text)] hover:border-emerald-500 transition-colors"
           >
             <LogOut className="text-base" /> Log out
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 p-5">
+          <div className="min-w-0">
+            <h2 className="text-base font-semibold">Sign out everywhere</h2>
+            <p className="text-sm text-[var(--text-muted)] mt-1">
+              Revoke all sessions on every device and sync sign-out across all open tabs.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleLogOutEverywhere}
+            className="flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface-soft)] px-4 py-2 text-sm font-semibold text-[var(--text)] hover:border-emerald-500 transition-colors"
+          >
+            <ShieldOff className="text-base" /> Sign out everywhere
           </button>
         </div>
 

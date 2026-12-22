@@ -69,9 +69,11 @@ export function useDeviceSnapshot() {
     };
     void load();
     const timer = window.setInterval(() => { void load(); }, 10000);
+    window.addEventListener("agrisense-device-change", load);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
+      window.removeEventListener("agrisense-device-change", load);
     };
   }, []);
 
