@@ -7,6 +7,7 @@ import type {
   RegisteredDevice,
   SoilAlert,
 } from "../lib/defaults.ts";
+import { SESSION_TOKEN_KEY } from "../lib/authSync.ts";
 
 const configuredBaseUrl = (import.meta.env.VITE_API_BASE_URL as string | undefined) || "http://localhost:5000";
 const baseUrl: string = configuredBaseUrl.trim().replace(/\/+$/, "");
@@ -15,11 +16,37 @@ export function getApiBaseUrl(): string {
   return baseUrl;
 }
 
+export function getStoredToken(): string | null {
+  try {
+    return localStorage.getItem(SESSION_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredToken(token: string): void {
+  cachedToken = token;
+  cachedTokenEmail = null;
+  try {
+    localStorage.setItem(SESSION_TOKEN_KEY, token);
+  } catch {
+    // storage unavailable
+  }
+}
+
+function authHeaders(extra: Record<string, string> = {}): Record<string, string> {
+  const token = getStoredToken();
+  return token ? { ...extra, Authorization: "Bearer " + token } : extra;
+}
+
 async function request(path: string): Promise<unknown> {
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), 8000);
   try {
-    const response = await fetch(baseUrl + path, { signal: controller.signal });
+    const response = await fetch(baseUrl + path, {
+      headers: authHeaders(),
+      signal: controller.signal,
+    });
     if (!response.ok) {
       throw new Error("Request failed: " + response.status);
     }
@@ -86,7 +113,7 @@ async function postRequest(path: string, body: unknown): Promise<unknown> {
   try {
     const response = await fetch(baseUrl + path, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(body),
       signal: controller.signal,
     });
@@ -179,12 +206,23 @@ export interface SessionUser {
   id: string;
   email: string;
   fullName: string;
+  avatarUrl?: string | null;
+  provider?: string;
+  tokenVersion?: number;
+}
+
+export interface AuthProviders {
+  github: boolean;
+  google: boolean;
+  emailCode: boolean;
 }
 
 let cachedToken: string | null = null;
 let cachedTokenEmail: string | null = null;
 
 async function getSessionToken(account: { email: string; fullName: string }): Promise<string> {
+  const stored = getStoredToken();
+  if (stored) return stored;
   const email = account.email.trim().toLowerCase();
   if (cachedToken && cachedTokenEmail === email) return cachedToken;
   const data = (await postRequest("/api/auth/session", {
@@ -192,7 +230,7 @@ async function getSessionToken(account: { email: string; fullName: string }): Pr
     fullName: account.fullName,
   })) as { success?: boolean; token?: string };
   if (!data.token) throw new Error("Session token unavailable");
-  cachedToken = data.token;
+  setStoredToken(data.token);
   cachedTokenEmail = email;
   return data.token;
 }
@@ -201,12 +239,20 @@ export async function fetchSessionUser(account: {
   email: string;
   fullName: string;
 }): Promise<SessionUser> {
+  const stored = getStoredToken();
+  if (stored) {
+    try {
+      return await fetchMe();
+    } catch {
+      clearSessionToken();
+    }
+  }
   const data = (await postRequest("/api/auth/session", {
     email: account.email.trim().toLowerCase(),
     fullName: account.fullName,
   })) as { success?: boolean; token?: string; user?: SessionUser };
   if (!data.user || !data.token) throw new Error("Session unavailable");
-  cachedToken = data.token;
+  setStoredToken(data.token);
   cachedTokenEmail = account.email.trim().toLowerCase();
   return data.user;
 }
@@ -214,6 +260,79 @@ export async function fetchSessionUser(account: {
 export function clearSessionToken(): void {
   cachedToken = null;
   cachedTokenEmail = null;
+  try {
+    localStorage.removeItem(SESSION_TOKEN_KEY);
+  } catch {
+    // storage unavailable
+  }
+}
+
+export function getAuthStartUrl(provider: "github" | "google"): string {
+  return `${baseUrl}/api/auth/${provider}`;
+}
+
+export async function fetchAuthProviders(): Promise<AuthProviders> {
+  const data = (await request("/api/auth/providers")) as {
+    success?: boolean;
+    providers?: AuthProviders;
+  };
+  return {
+    github: Boolean(data.providers?.github),
+    google: Boolean(data.providers?.google),
+    emailCode: Boolean(data.providers?.emailCode),
+  };
+}
+
+export async function requestEmailSignInCode(email: string): Promise<{
+  delivered: boolean;
+  devCode: string | null;
+  expiresInMinutes: number;
+}> {
+  const data = (await postRequest("/api/auth/email/request-code", {
+    email: email.trim().toLowerCase(),
+  })) as {
+    success?: boolean;
+    delivered?: boolean;
+    devCode?: string | null;
+    expiresInMinutes?: number;
+  };
+  return {
+    delivered: Boolean(data.delivered),
+    devCode: data.devCode || null,
+    expiresInMinutes: Number(data.expiresInMinutes || 10),
+  };
+}
+
+export async function verifyEmailSignInCode(
+  email: string,
+  code: string,
+  fullName?: string,
+): Promise<{ token: string; user: SessionUser }> {
+  const data = (await postRequest("/api/auth/email/verify-code", {
+    email: email.trim().toLowerCase(),
+    code: code.trim(),
+    fullName: fullName?.trim() || "",
+  })) as { success?: boolean; token?: string; user?: SessionUser; message?: string };
+  if (!data.token || !data.user) {
+    throw new Error(data.message || "Code verification failed");
+  }
+  setStoredToken(data.token);
+  return { token: data.token, user: data.user };
+}
+
+export async function fetchMe(): Promise<SessionUser> {
+  const response = await apiRequest("/api/auth/me", { headers: authHeaders() });
+  const data = (await response.json()) as { success?: boolean; user?: SessionUser };
+  if (!response.ok || !data.user) throw new Error("Session unavailable");
+  return data.user;
+}
+
+export async function logoutAllSessions(): Promise<void> {
+  const response = await apiRequest("/api/auth/logout-all", {
+    method: "POST",
+    headers: authHeaders(),
+  });
+  if (!response.ok) throw new Error("Failed to sign out all sessions");
 }
 
 async function apiRequest(
@@ -223,7 +342,11 @@ async function apiRequest(
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), 10000);
   try {
-    return await fetch(baseUrl + path, { ...options, signal: controller.signal });
+    return await fetch(baseUrl + path, {
+      ...options,
+      headers: authHeaders(options.headers as Record<string, string> | undefined),
+      signal: controller.signal,
+    });
   } finally {
     window.clearTimeout(timeout);
   }

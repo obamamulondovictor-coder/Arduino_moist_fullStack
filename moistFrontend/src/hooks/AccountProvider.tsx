@@ -9,8 +9,9 @@ import {
   readSession,
   type Account,
 } from "../lib/account";
+import { broadcastAuthEvent, subscribeAuthEvents } from "../lib/authSync";
 import { AccountContext, type AccountContextValue } from "./accountContext";
-import { clearSessionToken } from "../services/api";
+import { clearSessionToken, fetchMe, getStoredToken, type SessionUser } from "../services/api";
 
 function notifyAccountChange() {
   window.dispatchEvent(new Event(ACCOUNT_EVENT));
@@ -26,22 +27,94 @@ function clearRelatedKeys() {
   }
 }
 
+function applySignedOut(deleted: boolean) {
+  clearSessionToken();
+  try {
+    localStorage.removeItem(ACCOUNT_KEY);
+    localStorage.setItem(SESSION_KEY, deleted ? "deleted" : "signed-out");
+  } catch {
+    // ignore
+  }
+  clearRelatedKeys();
+}
+
 export default function AccountProvider({ children }: { children: ReactNode }) {
   const [account, setAccount] = useState<Account | null>(() => readAccount());
   const [session, setSession] = useState(() => readSession());
 
-  useEffect(() => {
-    const sync = () => {
-      setAccount(readAccount());
-      setSession(readSession());
-    };
-    window.addEventListener("storage", sync);
-    window.addEventListener(ACCOUNT_EVENT, sync);
-    return () => {
-      window.removeEventListener("storage", sync);
-      window.removeEventListener(ACCOUNT_EVENT, sync);
-    };
+  const syncFromStorage = useCallback(() => {
+    setAccount(readAccount());
+    setSession(readSession());
   }, []);
+
+  const hydrateAccount = useCallback(async () => {
+    if (!getStoredToken()) {
+      syncFromStorage();
+      return;
+    }
+    try {
+      const user = await fetchMe();
+      const previous = readAccount();
+      const next: Account = {
+        ...DEFAULT_ACCOUNT,
+        ...previous,
+        userId: user.id,
+        email: user.email,
+        fullName: user.fullName || previous?.fullName || user.email.split("@")[0],
+        avatarUrl: user.avatarUrl ?? previous?.avatarUrl ?? null,
+        provider: user.provider || previous?.provider || "session",
+        joinedAt: previous?.joinedAt || DEFAULT_ACCOUNT.joinedAt,
+      };
+      localStorage.setItem(ACCOUNT_KEY, JSON.stringify(next));
+      localStorage.setItem(SESSION_KEY, "active");
+      setAccount(next);
+      setSession({ authenticated: true, wasDeleted: false });
+    } catch {
+      applySignedOut(false);
+      setAccount(null);
+      setSession({ authenticated: false, wasDeleted: false });
+    }
+  }, [syncFromStorage]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void hydrateAccount();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [hydrateAccount]);
+
+  useEffect(() => {
+    window.addEventListener("storage", syncFromStorage);
+    window.addEventListener(ACCOUNT_EVENT, syncFromStorage);
+    return () => {
+      window.removeEventListener("storage", syncFromStorage);
+      window.removeEventListener(ACCOUNT_EVENT, syncFromStorage);
+    };
+  }, [syncFromStorage]);
+
+  useEffect(() => {
+    return subscribeAuthEvents((event) => {
+      if (
+        event.type === "logout" ||
+        event.type === "deleted" ||
+        event.type === "session-revoked"
+      ) {
+        const deleted = event.type === "deleted";
+        applySignedOut(deleted);
+        setAccount(null);
+        setSession({ authenticated: false, wasDeleted: deleted });
+        notifyAccountChange();
+        return;
+      }
+      if (event.type === "login") {
+        void hydrateAccount();
+        return;
+      }
+      if (event.type === "account-updated") {
+        syncFromStorage();
+      }
+    });
+  }, [hydrateAccount, syncFromStorage]);
 
   const updateAccount = useCallback((patch: Partial<Account>) => {
     setAccount((previous) => {
@@ -51,6 +124,7 @@ export default function AccountProvider({ children }: { children: ReactNode }) {
       return next;
     });
     notifyAccountChange();
+    broadcastAuthEvent("account-updated");
   }, []);
 
   const createAccount = useCallback((details: Partial<Account>) => {
@@ -66,6 +140,7 @@ export default function AccountProvider({ children }: { children: ReactNode }) {
     setAccount(next);
     setSession({ authenticated: true, wasDeleted: false });
     notifyAccountChange();
+    broadcastAuthEvent("login");
   }, []);
 
   const signIn = useCallback(() => {
@@ -75,23 +150,43 @@ export default function AccountProvider({ children }: { children: ReactNode }) {
     setAccount(active);
     setSession({ authenticated: true, wasDeleted: false });
     notifyAccountChange();
+    broadcastAuthEvent("login");
+  }, []);
+
+  const signInWithSession = useCallback((user: SessionUser) => {
+    const previous = readAccount();
+    const next: Account = {
+      ...DEFAULT_ACCOUNT,
+      ...previous,
+      userId: user.id,
+      email: user.email,
+      fullName: user.fullName || previous?.fullName || user.email.split("@")[0],
+      avatarUrl: user.avatarUrl ?? previous?.avatarUrl ?? null,
+      provider: user.provider || previous?.provider || "session",
+      joinedAt: previous?.joinedAt || DEFAULT_ACCOUNT.joinedAt,
+    };
+    localStorage.setItem(ACCOUNT_KEY, JSON.stringify(next));
+    localStorage.setItem(SESSION_KEY, "active");
+    setAccount(next);
+    setSession({ authenticated: true, wasDeleted: false });
+    notifyAccountChange();
+    broadcastAuthEvent("login");
   }, []);
 
   const logOut = useCallback(() => {
-    clearSessionToken();
-    localStorage.setItem(SESSION_KEY, "signed-out");
+    applySignedOut(false);
+    setAccount(null);
     setSession({ authenticated: false, wasDeleted: false });
     notifyAccountChange();
+    broadcastAuthEvent("logout");
   }, []);
 
   const deleteAccount = useCallback(() => {
-    clearSessionToken();
-    localStorage.removeItem(ACCOUNT_KEY);
-    localStorage.setItem(SESSION_KEY, "deleted");
-    clearRelatedKeys();
+    applySignedOut(true);
     setAccount(null);
     setSession({ authenticated: false, wasDeleted: true });
     notifyAccountChange();
+    broadcastAuthEvent("deleted");
   }, []);
 
   const value = useMemo<AccountContextValue>(() => ({
@@ -101,9 +196,10 @@ export default function AccountProvider({ children }: { children: ReactNode }) {
     updateAccount,
     createAccount,
     signIn,
+    signInWithSession,
     logOut,
     deleteAccount,
-  }), [account, session, updateAccount, createAccount, signIn, logOut, deleteAccount]);
+  }), [account, session, updateAccount, createAccount, signIn, signInWithSession, logOut, deleteAccount]);
 
   return <AccountContext.Provider value={value}>{children}</AccountContext.Provider>;
 }

@@ -1,5 +1,6 @@
 import { createContext, useContext } from "react";
 import type { Account } from "../lib/account";
+import type { SessionUser } from "../services/api";
 
 export interface AccountContextValue {
   account: Account | null;
@@ -8,6 +9,7 @@ export interface AccountContextValue {
   updateAccount: (patch: Partial<Account>) => void;
   createAccount: (details: Partial<Account>) => void;
   signIn: () => void;
+  signInWithSession: (user: SessionUser) => void;
   logOut: () => void;
   deleteAccount: () => void;
 }

@@ -1,4 +1,8 @@
 const db = require("../config/db");
+const {
+  CREATE_AUTH_USERS,
+  CREATE_AUTH_EMAIL_CODES,
+} = require("./auth.service");
 
 const COLUMN_ADDITIONS = {
   soil_readings: [
@@ -171,6 +175,8 @@ async function ensureSchema() {
       );
     }
     await db.execute(CREATE_FIRMWARE_RELEASES);
+    await db.execute(CREATE_AUTH_USERS);
+    await db.execute(CREATE_AUTH_EMAIL_CODES);
     return true;
   } catch (error) {
     console.error("Schema upgrade skipped:", error.message);

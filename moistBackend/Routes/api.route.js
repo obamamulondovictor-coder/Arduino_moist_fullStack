@@ -1,10 +1,42 @@
+const crypto = require("crypto");
 const express = require("express");
 const deviceService = require("../Service/device.service");
 const firmwareService = require("../Service/firmware.service");
-const { authenticate, deriveUserId, issueSessionToken } = require("../Middleware/auth");
+const authService = require("../Service/auth.service");
+const {
+  authenticate,
+  deriveUserId,
+  issueSessionToken,
+  signState,
+  verifyState,
+} = require("../Middleware/auth");
 
 const router = express.Router();
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const OAUTH_STATE_COOKIE = "agrisense_oauth_state";
+
+function readCookie(req, name) {
+  const cookies = String(req.headers.cookie || "").split(";");
+  for (const entry of cookies) {
+    const [key, ...rest] = entry.trim().split("=");
+    if (key === name) return decodeURIComponent(rest.join("="));
+  }
+  return "";
+}
+
+function setCookie(res, name, value, maxAgeSeconds) {
+  const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
+  res.setHeader(
+    "Set-Cookie",
+    `${name}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${secure}`,
+  );
+}
+
+function authError(res, error) {
+  const status = error.statusCode || 500;
+  if (status >= 500) console.error("auth error:", error.message);
+  return res.status(status).json({ success: false, message: error.message || "Authentication failed" });
+}
 
 router.post("/auth/session", (req, res) => {
   const email = String(req.body?.email || "").trim().toLowerCase();
@@ -19,6 +51,108 @@ router.post("/auth/session", (req, res) => {
     user,
   });
 });
+
+router.get("/auth/providers", (req, res) => {
+  return res.status(200).json({ success: true, providers: authService.getAuthProviders() });
+});
+
+router.get("/auth/me", authenticate, async (req, res) => {
+  try {
+    const record = await authService.getAuthUser(req.authUser.id);
+    const user = {
+      id: req.authUser.id,
+      email: req.authUser.email,
+      fullName: record?.full_name || req.authUser.fullName || "",
+      avatarUrl: record?.avatar_url || null,
+      provider: record?.provider || req.authUser.provider || "session",
+      tokenVersion: Number(record?.token_version || 0),
+    };
+    return res.status(200).json({ success: true, user });
+  } catch (error) {
+    return authError(res, error);
+  }
+});
+
+router.post("/auth/logout-all", authenticate, async (req, res) => {
+  try {
+    await authService.revokeAllSessions(req.authUser.id);
+    return res.status(200).json({ success: true, message: "All sessions signed out" });
+  } catch (error) {
+    return authError(res, error);
+  }
+});
+
+router.post("/auth/email/request-code", async (req, res) => {
+  try {
+    const result = await authService.requestEmailCode(req.body?.email);
+    return res.status(200).json({
+      success: true,
+      delivered: result.delivered,
+      devCode: result.devCode,
+      expiresInMinutes: authService.CODE_TTL_MINUTES,
+    });
+  } catch (error) {
+    return authError(res, error);
+  }
+});
+
+router.post("/auth/email/verify-code", async (req, res) => {
+  try {
+    const user = await authService.verifyEmailCode(
+      req.body?.email,
+      req.body?.code,
+      req.body?.fullName,
+    );
+    return res.status(200).json({
+      success: true,
+      token: issueSessionToken(user),
+      user,
+    });
+  } catch (error) {
+    return authError(res, error);
+  }
+});
+
+for (const provider of ["github", "google"]) {
+  router.get(`/auth/${provider}`, (req, res) => {
+    if (!authService.getAuthProviders()[provider]) {
+      return res.status(503).json({ success: false, message: `${provider} sign-in is not configured` });
+    }
+    const nonce = crypto.randomBytes(16).toString("hex");
+    const state = signState({ provider, nonce });
+    setCookie(res, OAUTH_STATE_COOKIE, state, 600);
+    return res.redirect(authService.getOAuthAuthorizeUrl(provider, state, req));
+  });
+
+  router.get(`/auth/${provider}/callback`, async (req, res) => {
+    const frontend = authService.getFrontendOrigin(req);
+    const callbackUrl = `${frontend}/auth/callback`;
+    try {
+      if (req.query.error) {
+        const params = new URLSearchParams({ error: String(req.query.error) });
+        return res.redirect(`${callbackUrl}?${params.toString()}`);
+      }
+      const stateToken = readCookie(req, OAUTH_STATE_COOKIE);
+      const state = verifyState(stateToken);
+      setCookie(res, OAUTH_STATE_COOKIE, "", 0);
+      const code = String(req.query.code || "");
+      if (!state || state.provider !== provider || !code || stateToken !== String(req.query.state || "")) {
+        const params = new URLSearchParams({ error: "oauth_state_invalid" });
+        return res.redirect(`${callbackUrl}?${params.toString()}`);
+      }
+      const accessToken = await authService.exchangeOAuthCode(provider, code, req);
+      const profile = await authService.fetchOAuthProfile(provider, accessToken);
+      const user = await authService.upsertAuthUser(profile);
+      const sessionToken = issueSessionToken(user);
+      const params = new URLSearchParams({ session: sessionToken, provider });
+      return res.redirect(`${callbackUrl}?${params.toString()}`);
+    } catch (error) {
+      console.error("OAuth callback error:", error.message);
+      const params = new URLSearchParams({ error: "oauth_failed" });
+      return res.redirect(`${callbackUrl}?${params.toString()}`);
+    }
+  });
+}
 
 router.get("/firmware/latest", async (req, res) => {
   try {
