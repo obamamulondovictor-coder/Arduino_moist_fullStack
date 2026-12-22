@@ -40,11 +40,14 @@ export function useTheme() {
     };
   }, []);
 
-  const toggleTheme = useCallback(() => {
-    const next: Theme = theme === "dark" ? "light" : "dark";
+  const selectTheme = useCallback((next: Theme) => {
     setTheme(next);
     window.dispatchEvent(new CustomEvent<Theme>(THEME_EVENT, { detail: next }));
-  }, [theme]);
+  }, []);
 
-  return { theme, isDark: theme === "dark", toggleTheme };
+  const toggleTheme = useCallback(() => {
+    selectTheme(theme === "dark" ? "light" : "dark");
+  }, [selectTheme, theme]);
+
+  return { theme, isDark: theme === "dark", setTheme: selectTheme, toggleTheme };
 }

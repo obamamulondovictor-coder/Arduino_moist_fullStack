@@ -3,6 +3,7 @@ const cors = require("cors");
 
 const soilRoute = require("./Routes/soildRoute.route");
 const deviceRoute = require("./Routes/device.route");
+const apiRoute = require("./Routes/api.route");
 
 const app = express();
 
@@ -16,6 +17,7 @@ app.get("/", (req, res) => {
   });
 });
 
+app.use("/api", apiRoute);
 app.use("/device", deviceRoute);
 app.use("/soil", soilRoute);
 
