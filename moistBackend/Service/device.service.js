@@ -2,6 +2,15 @@
 
 const MAX_DEVICE_ID_LENGTH = 255;
 const MAX_DEVICE_NAME_LENGTH = 255;
+const DEVICE_COLUMNS =
+  "device_id, mac_address, device_name, ip_address, operating_mode, pump_state, location, location_label, owner_user_id, owner_name, status, firmware_version, last_seen, last_seen_at, registered_at";
+
+function normalizeMac(value) {
+  const raw = String(value || "").trim().toUpperCase();
+  const hex = raw.replace(/[^0-9A-F]/g, "");
+  if (hex.length !== 12) return null;
+  return hex.match(/.{2}/g).join(":");
+}
 
 function cleanString(value) {
   if (value === undefined || value === null) return null;
@@ -122,7 +131,7 @@ async function recordDevice(data) {
 
 async function getAllDevices() {
   const [rows] = await db.execute(
-    `SELECT device_id, device_name, ip_address, operating_mode, pump_state, location, status, registered_at
+    `SELECT ${DEVICE_COLUMNS}
      FROM devices
      ORDER BY registered_at DESC`
   );
@@ -131,12 +140,99 @@ async function getAllDevices() {
 
 async function getDeviceById(deviceId) {
   const [rows] = await db.execute(
-    `SELECT device_id, device_name, ip_address, operating_mode, pump_state, location, status, registered_at
+    `SELECT ${DEVICE_COLUMNS}
      FROM devices
      WHERE device_id = ?`,
     [deviceId]
   );
   return rows.length ? rows[0] : null;
+}
+
+async function getDeviceByMac(value) {
+  const mac = normalizeMac(value);
+  if (!mac) return null;
+  const [rows] = await db.execute(
+    `SELECT ${DEVICE_COLUMNS}
+     FROM devices
+     WHERE mac_address = ? OR device_id = ?
+     LIMIT 1`,
+    [mac, mac]
+  );
+  return rows.length ? rows[0] : null;
+}
+
+async function registerOwnedDevice(data, authUser) {
+  const mac = normalizeMac(data.macAddress || data.device_id);
+  if (!mac) {
+    const error = new Error("Valid 6-byte macAddress is required");
+    error.statusCode = 400;
+    throw error;
+  }
+  const deviceName = cleanDeviceName(data.deviceName) || `ESP32-${mac.slice(-5).replace(":", "")}`;
+  const locationLabel = cleanString(data.locationLabel) || null;
+  const firmwareVersion = cleanString(data.firmwareVersion) || null;
+  const ownerUserId = authUser.id;
+  const ownerName = cleanString(authUser.fullName) || null;
+
+  await db.execute(
+    `INSERT INTO devices
+       (device_id, mac_address, device_name, operating_mode, pump_state, location, location_label, owner_user_id, owner_name, firmware_version, status, last_seen, last_seen_at)
+     VALUES (?, ?, ?, 'auto', 'OFF', ?, ?, ?, ?, ?, 'active', NOW(), NOW())
+     ON DUPLICATE KEY UPDATE
+       mac_address = VALUES(mac_address),
+       device_name = VALUES(device_name),
+       location = VALUES(location),
+       location_label = VALUES(location_label),
+       owner_user_id = VALUES(owner_user_id),
+       owner_name = VALUES(owner_name),
+       firmware_version = COALESCE(VALUES(firmware_version), firmware_version),
+       status = 'active',
+       last_seen = NOW(),
+       last_seen_at = NOW()`,
+    [
+      mac,
+      mac,
+      deviceName,
+      locationLabel,
+      locationLabel,
+      ownerUserId,
+      ownerName,
+      firmwareVersion,
+    ]
+  );
+  return await getDeviceByMac(mac);
+}
+
+async function updateDeviceConfigByMac(value, data, authUser) {
+  const mac = normalizeMac(value);
+  if (!mac) return null;
+  const existing = await getDeviceByMac(mac);
+  if (!existing) return null;
+  if (existing.owner_user_id && existing.owner_user_id !== authUser.id) {
+    const error = new Error("This device belongs to another account");
+    error.statusCode = 403;
+    throw error;
+  }
+  const deviceName = cleanDeviceName(data.deviceName) || existing.device_name;
+  const locationLabel =
+    data.locationLabel !== undefined
+      ? cleanString(data.locationLabel)
+      : existing.location_label;
+  await db.execute(
+    `UPDATE devices
+     SET device_name = ?, location = ?, location_label = ?, owner_user_id = ?, owner_name = ?, last_seen = NOW(), last_seen_at = NOW()
+     WHERE mac_address = ? OR device_id = ?`,
+    [
+      deviceName,
+      locationLabel,
+      locationLabel,
+      existing.owner_user_id || authUser.id,
+      existing.owner_name || cleanString(authUser.fullName) || null,
+      mac,
+      mac,
+    ]
+  );
+  return await getDeviceByMac(mac);
 }
 
 async function updateDeviceMode(deviceId, mode) {
@@ -209,9 +305,10 @@ async function touchDeviceLastSeen(deviceId, status = "active") {
   const previous = lastSeenUpdates.get(deviceId);
   if (previous && now - previous < LAST_SEEN_INTERVAL_MS) return false;
 
-  await db.execute("UPDATE devices SET last_seen = NOW() WHERE device_id = ?", [
-    deviceId,
-  ]);
+  await db.execute(
+    "UPDATE devices SET last_seen = NOW(), last_seen_at = NOW() WHERE device_id = ?",
+    [deviceId]
+  );
   lastSeenUpdates.set(deviceId, now);
   return true;
 }
@@ -225,4 +322,8 @@ module.exports = {
   updateDevice,
   deleteDevice,
   touchDeviceLastSeen,
+  normalizeMac,
+  getDeviceByMac,
+  registerOwnedDevice,
+  updateDeviceConfigByMac,
 };

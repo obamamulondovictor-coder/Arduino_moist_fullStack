@@ -1,3 +1,9 @@
+*.bin
+*.elf
+*.map
+build/
+firmware_releases/
+
 ./moistBackend/node_modules
 ./moistBackend/.env
 ESP32_WROOM/.pio/

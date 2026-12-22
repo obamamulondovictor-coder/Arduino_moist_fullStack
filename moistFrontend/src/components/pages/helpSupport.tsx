@@ -1,4 +1,5 @@
 import { useNavigate } from "react-router";
+import DeviceSetupHelp from "../DeviceSetupHelp";
 
 export default function HelpPage() {
   const navigate = useNavigate();
@@ -15,6 +16,8 @@ export default function HelpPage() {
         <h1 className="text-2xl md:text-3xl font-bold">Help & Support</h1>
         <p className="text-sm text-[var(--text-muted)] mt-1">Guidance and common questions for the AgriSense system.</p>
       </div>
+
+      <DeviceSetupHelp />
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-4">
         <div className="min-w-0 rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-sm p-5">

@@ -9,8 +9,13 @@ CREATE TABLE IF NOT EXISTS devices (
   pump_state ENUM('OFF', 'ON') DEFAULT 'OFF',
   location VARCHAR(100) DEFAULT NULL,
   status ENUM('active', 'inactive', 'maintenance') DEFAULT 'active',
+  mac_address VARCHAR(17) DEFAULT NULL UNIQUE,
+  owner_user_id VARCHAR(100) DEFAULT NULL,
+  owner_name VARCHAR(100) DEFAULT NULL,
+  location_label VARCHAR(150) DEFAULT NULL,
   firmware_version VARCHAR(50) DEFAULT NULL,
   last_seen DATETIME DEFAULT NULL,
+  last_seen_at DATETIME DEFAULT NULL,
   cooldown_until DATETIME DEFAULT NULL,
   fault VARCHAR(50) DEFAULT NULL,
   fault_at DATETIME DEFAULT NULL,
@@ -56,4 +61,14 @@ CREATE TABLE IF NOT EXISTS irrigation_settings (
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (device_id),
   FOREIGN KEY (device_id) REFERENCES devices(device_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS firmware_releases (
+  version VARCHAR(50) PRIMARY KEY,
+  blob_url VARCHAR(1024) NOT NULL,
+  sha256 CHAR(64) NOT NULL,
+  min_flash_mb INT NOT NULL DEFAULT 4,
+  supported_chip VARCHAR(50) NOT NULL DEFAULT 'ESP32',
+  is_active TINYINT(1) NOT NULL DEFAULT 0,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );

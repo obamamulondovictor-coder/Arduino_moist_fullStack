@@ -19,7 +19,7 @@ export default function MainDash() {
   const [isOnline, setIsOnline] = useState<boolean>(false);
   const [wantedData, setWantedData] = useState<string>("days");
   const [searchValue, setSearchValue] = useState<string>("");
-  const { devices, deviceId, snapshot, now, lastEvent, refreshSnapshot } = useDeviceSnapshot();
+  const { devices, deviceId, selectDevice, snapshot, now, lastEvent, refreshSnapshot } = useDeviceSnapshot();
   const { isDark, toggleTheme } = useTheme();
   const [commandPending, setCommandPending] = useState<boolean>(false);
   const [commandMessage, setCommandMessage] = useState<string>("");
@@ -131,7 +131,12 @@ export default function MainDash() {
   });
 
   const searchedDevices = devices.filter(
-    (d) => matchesQuery(d.device_name) || matchesQuery(d.device_id) || matchesQuery(d.location),
+    (d) =>
+      matchesQuery(d.device_name) ||
+      matchesQuery(d.device_id) ||
+      matchesQuery(d.location) ||
+      matchesQuery(d.location_label) ||
+      matchesQuery(d.owner_name),
   );
   const featuredDevice = searchedDevices.length > 0 ? searchedDevices[0] : (query ? null : (devices[0] || null));
   const featuredReading: LatestReading | null = featuredDevice && latestByDevice[featuredDevice.device_id]
@@ -288,6 +293,11 @@ export default function MainDash() {
                 <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 break-all">
                   {featuredDevice ? featuredDevice.device_id : "Waiting for device telemetry"}
                 </p>
+                {featuredDevice?.owner_name || featuredDevice?.owner_user_id ? (
+                  <p className="text-xs text-emerald-700 dark:text-emerald-400 mt-1 break-words">
+                    Owner: {featuredDevice.owner_name || featuredDevice.owner_user_id}
+                  </p>
+                ) : null}
               </div>
             </div>
 
@@ -303,10 +313,18 @@ export default function MainDash() {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 py-4 border-y border-gray-200 dark:border-white/10">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 py-4 border-y border-gray-200 dark:border-white/10">
             <div className="min-w-0">
               <p className="text-xs text-gray-500 dark:text-gray-400 mb-1">Device Location</p>
-              <p className="text-sm font-semibold break-words">{featuredDevice && featuredDevice.location ? featuredDevice.location : "--"}</p>
+              <p className="text-sm font-semibold break-words">
+                {featuredDevice?.location_label || featuredDevice?.location || "--"}
+              </p>
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs text-gray-500 dark:text-gray-400 mb-1">Owner</p>
+              <p className="text-sm font-semibold break-words">
+                {featuredDevice?.owner_name || featuredDevice?.owner_user_id || "--"}
+              </p>
             </div>
             <div className="min-w-0">
               <p className="text-xs text-gray-500 dark:text-gray-400 mb-1">Last Seen</p>
@@ -315,6 +333,25 @@ export default function MainDash() {
               </p>
             </div>
           </div>
+
+          {devices.length > 1 ? (
+            <div className="flex flex-wrap gap-2 pt-4">
+              {devices.map((device) => (
+                <button
+                  key={device.device_id}
+                  type="button"
+                  onClick={() => selectDevice(device.device_id)}
+                  className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    device.device_id === (deviceId || devices[0]?.device_id)
+                      ? "border-emerald-600 bg-emerald-700 text-white"
+                      : "border-gray-200 dark:border-white/10 bg-white dark:bg-green-950/60 text-gray-700 dark:text-gray-200 hover:border-emerald-500"
+                  }`}
+                >
+                  {device.device_name}
+                </button>
+              ))}
+            </div>
+          ) : null}
 
           <div className="flex flex-wrap gap-2 sm:gap-3 mt-5">
             <button

@@ -10,6 +10,7 @@ import {
   type Account,
 } from "../lib/account";
 import { AccountContext, type AccountContextValue } from "./accountContext";
+import { clearSessionToken } from "../services/api";
 
 function notifyAccountChange() {
   window.dispatchEvent(new Event(ACCOUNT_EVENT));
@@ -77,12 +78,14 @@ export default function AccountProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const logOut = useCallback(() => {
+    clearSessionToken();
     localStorage.setItem(SESSION_KEY, "signed-out");
     setSession({ authenticated: false, wasDeleted: false });
     notifyAccountChange();
   }, []);
 
   const deleteAccount = useCallback(() => {
+    clearSessionToken();
     localStorage.removeItem(ACCOUNT_KEY);
     localStorage.setItem(SESSION_KEY, "deleted");
     clearRelatedKeys();

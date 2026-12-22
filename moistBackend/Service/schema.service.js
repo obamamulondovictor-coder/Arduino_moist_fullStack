@@ -12,7 +12,12 @@ const COLUMN_ADDITIONS = {
     ["firmware_version", "VARCHAR(50) NULL"],
   ],
   devices: [
+    ["mac_address", "VARCHAR(17) NULL"],
+    ["owner_user_id", "VARCHAR(100) NULL"],
+    ["owner_name", "VARCHAR(100) NULL"],
+    ["location_label", "VARCHAR(150) NULL"],
     ["last_seen", "DATETIME NULL"],
+    ["last_seen_at", "DATETIME NULL"],
     ["firmware_version", "VARCHAR(50) NULL"],
     ["cooldown_until", "DATETIME NULL"],
     ["fault", "VARCHAR(50) NULL"],
@@ -75,6 +80,25 @@ async function getColumnType(table, column) {
   return rows[0]?.COLUMN_TYPE || null;
 }
 
+const CREATE_FIRMWARE_RELEASES = `CREATE TABLE IF NOT EXISTS firmware_releases (
+  version VARCHAR(50) PRIMARY KEY,
+  blob_url VARCHAR(1024) NOT NULL,
+  sha256 CHAR(64) NOT NULL,
+  min_flash_mb INT NOT NULL DEFAULT 4,
+  supported_chip VARCHAR(50) NOT NULL DEFAULT 'ESP32',
+  is_active TINYINT(1) NOT NULL DEFAULT 0,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+)`;
+
+async function hasIndex(table, indexName) {
+  const [rows] = await db.execute(
+    `SELECT COUNT(*) AS total FROM information_schema.STATISTICS
+      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ?`,
+    [table, indexName],
+  );
+  return Number(rows[0]?.total || 0) > 0;
+}
+
 async function hasForeignKey(table, constraintName) {
   const [rows] = await db.execute(
     `SELECT COUNT(*) AS total FROM information_schema.TABLE_CONSTRAINTS
@@ -135,11 +159,18 @@ async function ensureSchema() {
 
     if (await hasTable("devices")) {
       await db.execute(CREATE_SETTINGS);
+      if (!(await hasIndex("devices", "idx_devices_mac_address"))) {
+        await db.execute(
+          "ALTER TABLE devices ADD UNIQUE INDEX idx_devices_mac_address (mac_address)",
+        );
+        console.log("Schema upgraded: devices.idx_devices_mac_address");
+      }
       await db.execute(
         `INSERT IGNORE INTO irrigation_settings (device_id)
          SELECT device_id FROM devices`,
       );
     }
+    await db.execute(CREATE_FIRMWARE_RELEASES);
     return true;
   } catch (error) {
     console.error("Schema upgrade skipped:", error.message);
@@ -147,4 +178,9 @@ async function ensureSchema() {
   }
 }
 
-module.exports = { ensureSchema, COLUMN_ADDITIONS, CREATE_SETTINGS };
+module.exports = {
+  ensureSchema,
+  COLUMN_ADDITIONS,
+  CREATE_SETTINGS,
+  CREATE_FIRMWARE_RELEASES,
+};
