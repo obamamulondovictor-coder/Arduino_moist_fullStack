@@ -1,18 +1,27 @@
 import { Routes, Route } from "react-router";
 import LandingPage from "./components/landingPage";
 import Dashboard from "./components/dashboard";
+import SessionGate from "./components/sessionGate";
+
+function gated(initialPage: string) {
+  return (
+    <SessionGate>
+      <Dashboard key={initialPage} initialPage={initialPage} />
+    </SessionGate>
+  );
+}
 
 export default function App() {
   return (
     <Routes>
       <Route path="/" element={<LandingPage />} />
-      <Route path="/dashboard" element={<Dashboard initialPage="main" />} />
-      <Route path="/device" element={<Dashboard initialPage="device" />} />
-      <Route path="/analytics" element={<Dashboard initialPage="analytic" />} />
-      <Route path="/notification" element={<Dashboard initialPage="notification" />} />
-      <Route path="/setting" element={<Dashboard initialPage="setting" />} />
-      <Route path="/help" element={<Dashboard initialPage="help" />} />
-      <Route path="/profile" element={<Dashboard initialPage="profile" />} />
+      <Route path="/dashboard" element={gated("main")} />
+      <Route path="/device" element={gated("device")} />
+      <Route path="/analytics" element={gated("analytic")} />
+      <Route path="/notification" element={gated("notification")} />
+      <Route path="/setting" element={gated("setting")} />
+      <Route path="/help" element={gated("help")} />
+      <Route path="/profile" element={gated("profile")} />
     </Routes>
   );
 }
