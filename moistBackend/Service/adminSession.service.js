@@ -2,8 +2,6 @@ const crypto = require("crypto");
 const db = require("../config/db");
 const { ensureAuthTables } = require("./auth.service");
 const { signJwt, verifyJwt } = require("./crypto.service");
-const { isAdminEmail } = require("../Middleware/auth");
-
 function hashToken(token) {
   return crypto.createHash("sha256").update(String(token)).digest("hex");
 }
@@ -12,7 +10,7 @@ async function issueAdminJwt(user, provider, req) {
   await ensureAuthTables();
   const jti = crypto.randomBytes(18).toString("hex");
   const sid = hashToken(jti);
-  const role = String(user.role || (isAdminEmail(user.email) ? "admin" : "user"));
+  const role = String(user.role || "user");
   const payload = {
     sub: user.id,
     email: String(user.email || "").toLowerCase(),
@@ -38,11 +36,16 @@ async function issueAdminJwt(user, provider, req) {
 
 async function hasActiveSession(sid, userId) {
   if (!sid || !userId) return false;
-  const [rows] = await db.execute(
-    `SELECT token_hash FROM user_sessions WHERE token_hash = ? AND user_id = ? AND revoked_at IS NULL AND expires_at > NOW() LIMIT 1`,
-    [String(sid), String(userId)],
-  );
-  return rows.length > 0;
+  try {
+    const [rows] = await db.execute(
+      `SELECT token_hash FROM user_sessions WHERE token_hash = ? AND user_id = ? AND revoked_at IS NULL AND expires_at > NOW() LIMIT 1`,
+      [String(sid), String(userId)],
+    );
+    return rows.length > 0;
+  } catch {
+    // If sessions table unavailable, fail closed for admin JWT.
+    return false;
+  }
 }
 
 async function revokeSessionBySid(sid, userId) {

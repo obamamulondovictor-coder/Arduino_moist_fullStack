@@ -24,6 +24,7 @@ export default function App() {
       <Route path="/setting" element={gated("setting")} />
       <Route path="/help" element={gated("help")} />
       <Route path="/profile" element={gated("profile")} />
+      <Route path="/dashboard/admin" element={gated("admin")} />
     </Routes>
   );
 }

@@ -103,7 +103,40 @@ async function authenticate(req, res, next) {
   const header = req.headers.authorization || "";
   const token = header.startsWith("Bearer ")
     ? header.slice(7).trim()
-    : String(req.headers["x-session-token"] || "").trim();
+    : String(req.headers["x-session-token"] || req.query?.token || req.query?.access_token || "").trim();
+  if (!token) {
+    return res.status(401).json({ success: false, message: "Authentication required" });
+  }
+
+  // RS256 JWT (admin sessions / signed API tokens)
+  try {
+    const { verifyAdminJwt } = require("../Service/adminSession.service");
+    const jwt = verifyAdminJwt(token);
+    if (jwt && jwt.sub && jwt.email) {
+      try {
+        const { hasActiveSession } = require("../Service/adminSession.service");
+        if (jwt.sid) {
+          const active = await hasActiveSession(jwt.sid, jwt.sub);
+          if (!active) return res.status(401).json({ success: false, message: "Session revoked" });
+        }
+      } catch {
+        // fail closed for JWT sessions
+        return res.status(401).json({ success: false, message: "Session validation failed" });
+      }
+      req.authUser = {
+        id: jwt.sub,
+        email: jwt.email,
+        fullName: jwt.name || "",
+        provider: jwt.provider || "session",
+        role: String(jwt.role || (isAdminEmail(jwt.email) ? "admin" : "user")).slice(0, 20),
+        tokenVersion: Number(jwt.tv || 0),
+      };
+      req.authToken = token;
+      req.authJwt = jwt;
+      return next();
+    }
+  } catch {}
+
   const payload = verifySessionToken(token);
   if (!payload) {
     return res.status(401).json({

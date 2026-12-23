@@ -123,7 +123,30 @@ async function createNotification(input) {
     isRead: false,
     createdAt: new Date().toISOString(),
   };
-  publishToUser(input.userId, "notification:new", row);
+  if (!prefs || prefs.inAppEnabled) publishToUser(input.userId, "notification:new", row);
+
+  // Optional email delivery (never block caller)
+  if (prefs?.emailEnabled && process.env.RESEND_API_KEY && (input.type === "firmware_update" || input.severity === "critical" || input.type === "pump_on" || input.type === "pump_off")) {
+    void (async () => {
+      try {
+        const [users] = await db.execute(`SELECT email FROM auth_users WHERE user_id = ? LIMIT 1`, [input.userId]);
+        const to = users?.[0]?.email;
+        if (!to) return;
+        const from = process.env.EMAIL_FROM || "AgriSense <onboarding@resend.dev>";
+        const resp = await fetch("https://api.resend.com/emails", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ from, to: [to], subject: `[AgriSense] ${row.title}`, text: row.message, html: `<p>${String(row.message).replace(/</g, "&lt;")}</p>` }),
+        });
+        if (!resp.ok) throw new Error("email status " + resp.status);
+      } catch (e) {
+        try {
+          const { recordAudit } = require("./audit.service");
+          await recordAudit({ id: input.userId }, { action: "notification.email_failed", targetType: "notification", targetId: row.id, status: "error", message: e.message });
+        } catch {}
+      }
+    })();
+  }
   return row;
 }
 
@@ -169,7 +192,12 @@ async function markAllRead(userId) {
 async function getNotificationStats24h() {
   await ensureNotificationTables();
   const [rows] = await db.execute(`SELECT COUNT(*) AS total FROM notifications WHERE created_at >= DATE_SUB(NOW(), INTERVAL 24 HOUR)`);
-  return { delivered24h: Number(rows[0]?.total || 0) };
+  let emailDeliveryFailures24h = 0;
+  try {
+    const [r2] = await db.execute(`SELECT COUNT(*) AS total FROM audit_logs WHERE action = 'notification.email_failed' AND created_at >= DATE_SUB(NOW(), INTERVAL 24 HOUR)`);
+    emailDeliveryFailures24h = Number(r2[0]?.total || 0);
+  } catch {}
+  return { delivered24h: Number(rows[0]?.total || 0), emailDeliveryFailures24h };
 }
 
 module.exports = {

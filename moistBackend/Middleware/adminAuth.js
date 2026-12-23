@@ -21,7 +21,7 @@ async function authenticateAdmin(req, res, next) {
   const token = extractToken(req);
   if (!token) return res.status(401).json({ success: false, message: "Authentication required" });
 
-  // 2) Prefer RS256 admin JWT
+  // 2) RS256 admin JWT (required for admin routes)
   const jwt = verifyJwt(token, { aud: "agrisense-admin" });
   if (jwt) {
     if (jwt.role !== "admin") return res.status(403).json({ success: false, message: "Admin access required" });
@@ -43,31 +43,33 @@ async function authenticateAdmin(req, res, next) {
     return next();
   }
 
-  // 3) Fallback: legacy HMAC session token (still verified server-side) for compatibility
+  // If caller is authenticated but not an RSA admin JWT, decide by role.
   const legacy = verifySessionToken(token);
-  if (!legacy) return res.status(401).json({ success: false, message: "Invalid or expired token" });
-  try {
-    const authService = require("../Service/auth.service");
-    const valid = await authService.isSessionValid(legacy);
-    if (!valid) return res.status(401).json({ success: false, message: "Session revoked" });
-  } catch {
-    // fail closed for admin routes
-    return res.status(401).json({ success: false, message: "Session validation failed" });
+  if (legacy) {
+    try {
+      const authService = require("../Service/auth.service");
+      const valid = await authService.isSessionValid(legacy);
+      if (!valid) return res.status(401).json({ success: false, message: "Session revoked" });
+    } catch {
+      return res.status(401).json({ success: false, message: "Session validation failed" });
+    }
+    const role = String(legacy.role || (isAdminEmail(legacy.email) ? "admin" : "user"));
+    if (role !== "admin" && !isAdminEmail(legacy.email)) {
+      return res.status(403).json({ success: false, message: "Admin access required" });
+    }
+    const { hasKeys } = require("../Service/crypto.service");
+    if (!hasKeys()) {
+      return res.status(503).json({ success: false, message: "RSA admin authentication is not configured" });
+    }
+    // Admin user but using legacy token: require RSA admin JWT (re-login after RSA setup).
+    return res.status(401).json({ success: false, message: "RSA-signed admin token required. Please sign in again." });
   }
-  const role = String(legacy.role || (isAdminEmail(legacy.email) ? "admin" : "user"));
-  if (role !== "admin" && !isAdminEmail(legacy.email)) {
-    return res.status(403).json({ success: false, message: "Admin access required" });
+
+  const { hasKeys } = require("../Service/crypto.service");
+  if (!hasKeys()) {
+    return res.status(503).json({ success: false, message: "RSA admin authentication is not configured" });
   }
-  req.authUser = {
-    id: legacy.id,
-    email: legacy.email,
-    fullName: legacy.name,
-    provider: legacy.provider || "session",
-    role: "admin",
-    tokenVersion: Number(legacy.tv || 0),
-  };
-  req.authToken = token;
-  return next();
+  return res.status(401).json({ success: false, message: "Invalid or expired token" });
 }
 
 module.exports = { authenticateAdmin, extractToken };

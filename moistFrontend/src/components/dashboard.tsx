@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Toaster } from "sileo";
 import LeftNavbar from "./leftNavbar";
 import HelpPage from "./pages/helpSupport";
@@ -8,11 +8,21 @@ import Analytics from "./pages/analytics";
 import Device from "./pages/device";
 import Main from "./pages/mainDash";
 import ProfilePage from "./pages/profile";
+import AdminPage from "./pages/admin";
+import { useAccount } from "../hooks/accountContext";
 
 export default function Dashboard({ initialPage }: { initialPage: string }) {
+  const { account } = useAccount();
   const [activePage, setActivePage] = useState<string>(initialPage || "main");
   const [mobileOpen, setMobileOpen] = useState<boolean>(false);
   const mainRef = useRef<HTMLElement>(null);
+  const isAdmin = String(account?.role || "").toLowerCase() === "admin";
+
+  useEffect(() => {
+    if (initialPage === "admin" && !isAdmin) {
+      setActivePage("main");
+    }
+  }, [initialPage, isAdmin]);
 
   const navigate = (page: string) => {
     setActivePage(page);
@@ -35,6 +45,8 @@ export default function Dashboard({ initialPage }: { initialPage: string }) {
       return <HelpPage />;
     } else if (activePage === "profile") {
       return <ProfilePage />;
+    } else if (activePage === "admin") {
+      return isAdmin ? <AdminPage /> : <Main />;
     } else {
       return <Main />;
     }

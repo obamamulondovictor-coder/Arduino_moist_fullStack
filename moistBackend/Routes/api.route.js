@@ -56,14 +56,14 @@ function authError(res, error) {
   return res.status(status).json({ success: false, message: error.message || "Authentication failed" });
 }
 
-function issueAuthenticatedSession(res, user, provider, req) {
+async function issueAuthenticatedSession(res, user, provider, req) {
   const isAdmin = String(user?.role || "").toLowerCase() === "admin";
   // Admin sessions use RSA-signed JWT (RS256). Fallback to legacy token only if keys missing.
   if (isAdmin && hasKeys()) {
-    return issueAdminJwt(user, provider, req);
+    return await issueAdminJwt(user, provider, req);
   }
   const token = issueSessionToken(user);
-  authService.recordSession(user.id, token, provider, req.get("user-agent"));
+  void authService.recordSession(user.id, token, provider, req.get("user-agent"));
   return token;
 }
 
@@ -144,7 +144,7 @@ router.post("/auth/email/verify-code", emailVerifyLimiter, async (req, res) => {
     );
     return res.status(200).json({
       success: true,
-      token: issueAuthenticatedSession(res, user, "email", req),
+      token: await issueAuthenticatedSession(res, user, "email", req),
       user,
     });
   } catch (error) {
@@ -161,7 +161,7 @@ router.post("/auth/password/register", authLimiter, async (req, res) => {
     );
     return res.status(200).json({
       success: true,
-      token: issueAuthenticatedSession(res, user, "password", req),
+      token: await issueAuthenticatedSession(res, user, "password", req),
       user,
     });
   } catch (error) {
@@ -174,7 +174,7 @@ router.post("/auth/password/login", authLimiter, async (req, res) => {
     const user = await authService.loginPassword(req.body?.email, req.body?.password);
     return res.status(200).json({
       success: true,
-      token: issueAuthenticatedSession(res, user, "password", req),
+      token: await issueAuthenticatedSession(res, user, "password", req),
       user,
     });
   } catch (error) {
@@ -214,7 +214,7 @@ for (const provider of ["github", "google"]) {
       const accessToken = await authService.exchangeOAuthCode(provider, code, req);
       const profile = await authService.fetchOAuthProfile(provider, accessToken);
       const user = await authService.upsertAuthUser(profile);
-      const sessionToken = issueAuthenticatedSession(res, user, provider, req);
+      const sessionToken = await issueAuthenticatedSession(res, user, provider, req);
       const params = new URLSearchParams({ session: sessionToken, provider });
       return res.redirect(`${callbackUrl}?${params.toString()}`);
     } catch (error) {
@@ -260,6 +260,7 @@ async function serveActiveFirmware(req, res) {
     ) {
       return res.status(403).json({ success: false, message: "Forbidden" });
     }
+    void recordAudit(req, { action: "firmware.download", targetType: "firmware_release", targetId: result.release.id, status: "ok", metadata: { version: result.release.version } });
     res.set({
       "Content-Type": "application/octet-stream",
       "Content-Disposition": `attachment; filename="${result.filename}"`,
@@ -327,17 +328,43 @@ router.post(
 router.post("/firmware/:id/confirm", authenticate, requireAdmin, firmwareAdminLimiter, async (req, res) => {
   try {
     const result = await firmwareService.confirmRelease(req.params.id);
+    await recordAudit(req, { action: "firmware.confirm", targetType: "firmware_release", targetId: req.params.id, status: "ok" });
+    // Fan-out firmware update notifications after confirm (active release)
+    try {
+      const rel = result.release;
+      if (rel && (rel.status === "active" || rel.isActive)) {
+        const [devices] = await require("../config/db").execute(
+          `SELECT DISTINCT owner_user_id FROM devices WHERE owner_user_id IS NOT NULL AND owner_user_id <> '' AND (firmware_version IS NULL OR firmware_version <> ?)`,
+          [rel.version]
+        );
+        const patchNotes = rel.patchNotes || null;
+        for (const d of devices) {
+          await notificationService.createNotification({
+            userId: d.owner_user_id,
+            type: "firmware_update",
+            severity: "info",
+            title: `New ESP32 Firmware ${rel.version} Available`,
+            message: `A new firmware release is ready.${patchNotes ? ` ${patchNotes}` : ""} Open Help to flash your device.`,
+            metadata: { version: rel.version, sha256: rel.sha256, patchNotes, minFlashMB: rel.minFlashMB, actionUrl: "/dashboard/help" },
+          });
+        }
+      }
+    } catch (notifyErr) {
+      console.error("firmware notification fanout skipped:", notifyErr.message);
+    }
     return res.status(200).json({ success: true, ...result });
   } catch (error) {
+    await recordAudit(req, { action: "firmware.confirm", targetType: "firmware_release", targetId: req.params.id, status: "error", message: error.message });
     if (error.statusCode) return res.status(error.statusCode).json({ success: false, message: error.message });
     console.error("confirmRelease error:", error.message);
     return res.status(500).json({ success: false, message: "Failed to confirm firmware release" });
   }
 });
 
-router.post("/firmware/rollback", authenticate, requireAdmin, firmwareAdminLimiter, async (_req, res) => {
+router.post("/firmware/rollback", authenticate, requireAdmin, firmwareAdminLimiter, async (req, res) => {
   try {
     const result = await firmwareService.rollbackToBackup();
+    await recordAudit(req, { action: "firmware.rollback", targetType: "firmware_release", targetId: result.release?.id, status: "ok" });
     return res.status(200).json({ success: true, ...result });
   } catch (error) {
     if (error.statusCode) return res.status(error.statusCode).json({ success: false, message: error.message });
@@ -349,8 +376,10 @@ router.post("/firmware/rollback", authenticate, requireAdmin, firmwareAdminLimit
 router.delete("/firmware/backup/:id", authenticate, requireAdmin, firmwareAdminLimiter, async (req, res) => {
   try {
     const result = await firmwareService.deleteBackup(req.params.id);
+    await recordAudit(req, { action: "firmware.delete_backup", targetType: "firmware_release", targetId: req.params.id, status: "ok" });
     return res.status(200).json({ success: true, ...result });
   } catch (error) {
+    await recordAudit(req, { action: "firmware.delete_backup", targetType: "firmware_release", targetId: req.params.id, status: "error", message: error.message });
     if (error.statusCode) return res.status(error.statusCode).json({ success: false, message: error.message });
     console.error("deleteBackup error:", error.message);
     return res.status(500).json({ success: false, message: "Failed to delete backup firmware" });
@@ -418,6 +447,142 @@ router.patch("/devices/:mac/config", authenticate, async (req, res) => {
     }
     console.error("updateDeviceConfigByMac error:", error.message);
     return res.status(500).json({ success: false, message: "Failed to update device config" });
+  }
+});
+
+// ---- Notifications (authenticated user, own data only) ----
+router.get("/notifications", authenticate, async (req, res) => {
+  try {
+    const unreadOnly = String(req.query.unreadOnly || "false") === "true";
+    const limit = Math.min(Number(req.query.limit || 20), 100);
+    const offset = Math.max(Number(req.query.offset || 0), 0);
+    const data = await notificationService.listNotifications(req.authUser.id, { unreadOnly, limit, offset });
+    return res.status(200).json({ success: true, ...data });
+  } catch (error) {
+    console.error("notifications list error:", error.message);
+    return res.status(500).json({ success: false, message: "Failed to load notifications" });
+  }
+});
+
+router.get("/notifications/stream", authenticate, async (req, res) => {
+  res.setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+  res.flushHeaders?.();
+  res.write(`event: ready\ndata: ${JSON.stringify({ ok: true, at: Date.now() })}\n\n`);
+  notificationService.subscribeUser(req.authUser.id, res);
+  req.on("close", () => { try { res.end(); } catch {} });
+});
+
+router.patch("/notifications/read-all", authenticate, async (req, res) => {
+  try {
+    await notificationService.markAllRead(req.authUser.id);
+    return res.status(200).json({ success: true });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: "Failed to mark notifications read" });
+  }
+});
+
+router.patch("/notifications/:id/read", authenticate, async (req, res) => {
+  try {
+    const result = await notificationService.markRead(req.authUser.id, req.params.id);
+    if (result.notFound) return res.status(404).json({ success: false, message: "Notification not found" });
+    if (result.forbidden) return res.status(403).json({ success: false, message: "Forbidden" });
+    return res.status(200).json({ success: true });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: "Failed to mark notification read" });
+  }
+});
+
+router.get("/notifications/preferences", authenticate, async (req, res) => {
+  try {
+    const prefs = await notificationService.getPreferences(req.authUser.id);
+    return res.status(200).json({ success: true, preferences: prefs });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: "Failed to load preferences" });
+  }
+});
+
+router.patch("/notifications/preferences", authenticate, async (req, res) => {
+  try {
+    const prefs = await notificationService.upsertPreferences(req.authUser.id, req.body || {});
+    return res.status(200).json({ success: true, preferences: prefs });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: "Failed to update preferences" });
+  }
+});
+
+const adminReadLimiter = rateLimit({ windowMs: 60 * 1000, limit: 60, standardHeaders: true, legacyHeaders: false, handler: json429("Too many admin requests. Please try again later.") });
+
+// ---- Admin (RSA-authenticated, admin-only) ----
+router.get("/admin/overview", authenticateAdmin, adminReadLimiter, async (_req, res) => {
+  try {
+    const data = await getAdminOverview();
+    return res.status(200).json({ success: true, data });
+  } catch (error) {
+    console.error("admin overview error:", error.message);
+    return res.status(500).json({ success: false, message: "Failed to load admin overview" });
+  }
+});
+
+router.get("/admin/failures", authenticateAdmin, adminReadLimiter, async (req, res) => {
+  try {
+    const data = await getAdminFailures({ limit: req.query.limit, offset: req.query.offset });
+    return res.status(200).json({ success: true, ...data });
+  } catch (error) {
+    console.error("admin failures error:", error.message);
+    return res.status(500).json({ success: false, message: "Failed to load failures" });
+  }
+});
+
+router.get("/admin/audit-logs", authenticateAdmin, adminReadLimiter, async (req, res) => {
+  try {
+    const items = await (require("../Service/audit.service")).getAuditLogs({
+      limit: req.query.limit, offset: req.query.offset, action: req.query.action, status: req.query.status,
+    });
+    return res.status(200).json({ success: true, items });
+  } catch (error) {
+    console.error("admin audit error:", error.message);
+    return res.status(500).json({ success: false, message: "Failed to load audit logs" });
+  }
+});
+
+router.get("/admin/users", authenticateAdmin, adminReadLimiter, async (req, res) => {
+  try {
+    const data = await getAdminUsers({ limit: req.query.limit, offset: req.query.offset, q: req.query.q });
+    return res.status(200).json({ success: true, ...data });
+  } catch (error) {
+    console.error("admin users error:", error.message);
+    return res.status(500).json({ success: false, message: "Failed to load users" });
+  }
+});
+
+router.get("/admin/notifications/stats", authenticateAdmin, adminReadLimiter, async (_req, res) => {
+  try {
+    const stats = await notificationService.getNotificationStats24h();
+    return res.status(200).json({ success: true, ...stats, emailDeliveryFailures24h: 0 });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: "Failed to load notification stats" });
+  }
+});
+
+router.post("/admin/notifications/test", authenticateAdmin, firmwareAdminLimiter, async (req, res) => {
+  try {
+    const targetUserId = String(req.body?.userId || req.authUser.id);
+    const notif = await notificationService.createNotification({
+      userId: targetUserId,
+      type: "system_alert",
+      severity: "info",
+      title: "Test Admin Alert",
+      message: String(req.body?.message || "This is a test notification from AgriSense admin console."),
+      metadata: { source: "admin_test", at: new Date().toISOString() },
+    });
+    await recordAudit(req, { action: "notification.test", targetType: "user", targetId: targetUserId, status: "ok" });
+    return res.status(200).json({ success: true, notification: notif });
+  } catch (error) {
+    console.error("admin test notification error:", error.message);
+    return res.status(500).json({ success: false, message: "Failed to send test notification" });
   }
 });
 
