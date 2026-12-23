@@ -187,6 +187,27 @@ async function recordSoilReading(data) {
     changedFields,
   });
 
+  // Pump ON/OFF notification (state-transition only, debounced) - non-blocking
+  try {
+    const pumpNotification = require("./pumpNotification.service");
+    const source = controlReason || "telemetry";
+    let flowDurationSec = null;
+    if (pumpState === "OFF" && latest?.pump_state === "ON" && latest?.pump_started_at) {
+      const started = new Date(latest.pump_started_at).getTime();
+      if (Number.isFinite(started)) flowDurationSec = Math.max(0, Math.round((Date.now() - started) / 1000));
+    }
+    void pumpNotification.notifyPumpTransition({
+      deviceId,
+      nextState: pumpState,
+      source,
+      moisture,
+      tankLevel,
+      flowDurationSec,
+    }).catch((e) => console.error("pump notification skipped:", e.message));
+  } catch (e) {
+    console.error("pump notification hook skipped:", e.message);
+  }
+
   return {
     insertId: result?.insertId ?? null,
     autoRegistered: deviceResult.created,

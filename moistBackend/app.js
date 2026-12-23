@@ -2,6 +2,7 @@
 const cors = require("cors");
 const rateLimit = require("express-rate-limit");
 const db = require("./config/db");
+const { recordApiMetric } = require("./Service/audit.service");
 
 const soilRoute = require("./Routes/soildRoute.route");
 const deviceRoute = require("./Routes/device.route");
@@ -36,7 +37,30 @@ const generalLimiter = rateLimit({
 });
 
 app.use(express.json({ limit: "256kb" }));
-app.use(cors({ origin: corsOrigin, credentials: true }));
+app.use(cors({
+  origin: corsOrigin,
+  credentials: true,
+  allowedHeaders: ["Content-Type", "Authorization", "X-Session-Token", "X-Admin-Token", "X-Signature", "X-Timestamp", "X-Key-Id", "X-Firmware-Filename", "X-Firmware-Notes", "Cache-Control"],
+  exposedHeaders: ["X-Firmware-Version", "X-Firmware-Sha256"],
+}));
+
+// lightweight API metrics (best-effort; no secrets logged)
+app.use((req, res, next) => {
+  const start = process.hrtime.bigint();
+  res.on("finish", () => {
+    const durationMs = Number(process.hrtime.bigint() - start) / 1e6;
+    const route = (req.baseUrl || "") + (req.route?.path || req.path || req.originalUrl || "/");
+    void recordApiMetric({
+      method: req.method,
+      route,
+      statusCode: res.statusCode,
+      durationMs,
+      userId: req.authUser?.id || null,
+    });
+  });
+  next();
+});
+
 app.use("/api", generalLimiter);
 
 app.get("/", (req, res) => {

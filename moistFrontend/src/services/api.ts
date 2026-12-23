@@ -410,9 +410,9 @@ export async function fetchFirmwareReleasesAdmin(): Promise<FirmwareReleaseAdmin
   return data.data;
 }
 
-export async function uploadFirmwareRelease(file: File, version: string): Promise<any> {
+export async function uploadFirmwareRelease(file: File, version: string, patchNotes = ""): Promise<any> {
   const body = await file.arrayBuffer();
-  const response = await apiRequest(`/api/firmware/upload?version=${encodeURIComponent(version)}&filename=${encodeURIComponent(file.name)}`, {
+  const response = await apiRequest(`/api/firmware/upload?version=${encodeURIComponent(version)}&filename=${encodeURIComponent(file.name)}&patchNotes=${encodeURIComponent(patchNotes)}`, {
     method: "POST",
     headers: { "Content-Type": "application/octet-stream" },
     body,
@@ -509,4 +509,154 @@ export async function updateDeviceConfig(
     throw new Error(data.message || "Device config update failed");
   }
   return data.data;
+}
+
+export interface NotificationItem {
+  id: number;
+  userId: string;
+  deviceMac?: string | null;
+  type: "pump_on" | "pump_off" | "firmware_update" | "device_offline" | "system_alert" | string;
+  severity: "info" | "success" | "warning" | "critical" | string;
+  title: string;
+  message: string;
+  metadata?: Record<string, unknown> | null;
+  isRead: boolean;
+  createdAt: string;
+}
+
+export interface NotificationPreferences {
+  userId: string;
+  inAppEnabled: boolean;
+  emailEnabled: boolean;
+  pushEnabled: boolean;
+  notifyPumpEvents: boolean;
+  notifyFirmwareUpdates: boolean;
+}
+
+export async function fetchNotifications(params: { unreadOnly?: boolean; limit?: number; offset?: number } = {}): Promise<{ items: NotificationItem[]; unreadCount: number; total: number }> {
+  const q = new URLSearchParams();
+  if (params.unreadOnly) q.set("unreadOnly", "true");
+  if (params.limit) q.set("limit", String(params.limit));
+  if (params.offset) q.set("offset", String(params.offset));
+  const response = await apiRequest(`/api/notifications${q.toString() ? `?${q}` : ""}`);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error((data as any).message || "Failed to load notifications");
+  return { items: (data as any).items || [], unreadCount: Number((data as any).unreadCount || 0), total: Number((data as any).total || 0) };
+}
+
+export async function markNotificationRead(id: number): Promise<void> {
+  const response = await apiRequest(`/api/notifications/${id}/read`, { method: "PATCH" });
+  if (!response.ok) throw new Error("Failed to mark notification read");
+}
+
+export async function markAllNotificationsRead(): Promise<void> {
+  const response = await apiRequest(`/api/notifications/read-all`, { method: "PATCH" });
+  if (!response.ok) throw new Error("Failed to mark notifications read");
+}
+
+export async function fetchNotificationPreferences(): Promise<NotificationPreferences> {
+  const response = await apiRequest(`/api/notifications/preferences`);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error((data as any).message || "Failed to load preferences");
+  return (data as any).preferences;
+}
+
+export async function updateNotificationPreferences(patch: Partial<NotificationPreferences>): Promise<NotificationPreferences> {
+  const response = await apiRequest(`/api/notifications/preferences`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error((data as any).message || "Failed to update preferences");
+  return (data as any).preferences;
+}
+
+export function subscribeToNotificationStream(onEvent: (event: { type: string; payload: any }) => void): () => void {
+  if (typeof EventSource === "undefined") return () => {};
+  let cancelled = false;
+  let retry: number | undefined;
+  let es: EventSource | null = null;
+  const token = getStoredToken();
+  const connect = () => {
+    if (cancelled) return;
+    // EventSource cannot set headers; pass token as query for stream auth.
+    const url = new URL(baseUrl + "/api/notifications/stream");
+    if (token) url.searchParams.set("token", token);
+    es = new EventSource(url.toString());
+    es.addEventListener("notification:new", (msg) => {
+      try { onEvent({ type: "notification:new", payload: JSON.parse((msg as MessageEvent).data) }); } catch {}
+    });
+    es.onerror = () => {
+      es?.close(); es = null;
+      if (!cancelled) retry = window.setTimeout(connect, 5000);
+    };
+  };
+  connect();
+  return () => { cancelled = true; if (retry) window.clearTimeout(retry); es?.close(); };
+}
+
+export interface AdminOverview {
+  generatedAt: string;
+  users: { total: number; activeSessions: number; signups24h: number; signups7d: number; providerBreakdown: Record<string, number> };
+  health: { uptimeSeconds: number; memory: { rssMb: number; heapUsedMb: number; heapTotalMb: number }; cpuLoad: number[]; requestRatePerMin: number; avgResponseMs: number; errorRate24h: number; status4xx24h: number; status5xx24h: number; requests24h: number };
+  usage: { totalDevices: number; activeDevices24h: number; firmwareDownloads: number; notifications24h: number; activeFirmware: any; backupFirmware: any };
+  database: { connected: boolean; latencyMs: number | null; sizeMb: number; tables: { name: string; rows: number; sizeMb: number }[] };
+}
+
+export async function fetchAdminOverview(): Promise<AdminOverview> {
+  const response = await apiRequest("/api/admin/overview");
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error((data as any).message || "Failed to load admin overview");
+  return (data as any).data;
+}
+
+export async function fetchAdminFailures(params: { limit?: number; offset?: number } = {}): Promise<{ apiErrors: any[]; auditFailures: any[] }> {
+  const q = new URLSearchParams();
+  if (params.limit) q.set("limit", String(params.limit));
+  if (params.offset) q.set("offset", String(params.offset));
+  const response = await apiRequest(`/api/admin/failures${q.toString() ? `?${q}` : ""}`);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error((data as any).message || "Failed to load failures");
+  return { apiErrors: (data as any).apiErrors || [], auditFailures: (data as any).auditFailures || [] };
+}
+
+export async function fetchAdminAuditLogs(params: { limit?: number; offset?: number; action?: string; status?: string } = {}): Promise<any[]> {
+  const q = new URLSearchParams();
+  if (params.limit) q.set("limit", String(params.limit));
+  if (params.offset) q.set("offset", String(params.offset));
+  if (params.action) q.set("action", params.action);
+  if (params.status) q.set("status", params.status);
+  const response = await apiRequest(`/api/admin/audit-logs${q.toString() ? `?${q}` : ""}`);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error((data as any).message || "Failed to load audit logs");
+  return (data as any).items || [];
+}
+
+export async function fetchAdminUsers(params: { limit?: number; offset?: number; q?: string } = {}): Promise<{ items: any[]; total: number }> {
+  const q = new URLSearchParams();
+  if (params.limit) q.set("limit", String(params.limit));
+  if (params.offset) q.set("offset", String(params.offset));
+  if (params.q) q.set("q", params.q);
+  const response = await apiRequest(`/api/admin/users${q.toString() ? `?${q}` : ""}`);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error((data as any).message || "Failed to load users");
+  return { items: (data as any).items || [], total: Number((data as any).total || 0) };
+}
+
+export async function fetchAdminNotificationStats(): Promise<{ delivered24h: number; emailDeliveryFailures24h: number }> {
+  const response = await apiRequest(`/api/admin/notifications/stats`);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error((data as any).message || "Failed to load notification stats");
+  return { delivered24h: Number((data as any).delivered24h || 0), emailDeliveryFailures24h: Number((data as any).emailDeliveryFailures24h || 0) };
+}
+
+export async function sendAdminTestNotification(userId?: string, message?: string): Promise<void> {
+  const response = await apiRequest(`/api/admin/notifications/test`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ userId, message }),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error((data as any).message || "Failed to send test notification");
 }

@@ -4,6 +4,7 @@ import { IoHomeOutline, IoMenu, IoClose } from "react-icons/io5";
 import { MdOutlineBugReport, MdOutlineAnalytics } from "react-icons/md";
 import { IoIosNotificationsOutline, IoMdHelpCircleOutline } from "react-icons/io";
 import { CiSettings } from "react-icons/ci";
+import { Shield } from "lucide-react";
 import { LogOut, Moon, Sun } from "lucide-react";
 import { sileo } from "sileo";
 import { useTheme } from "../hooks/useTheme";
@@ -58,6 +59,7 @@ export default function LeftNavbar({
     return "w-full flex items-center gap-3 p-3 rounded-xl text-left transition-all text-slate-300 hover:bg-white/10 min-w-0";
   };
 
+  const isAdmin = String(account?.role || "").toLowerCase() === "admin";
   const renderNavButtons = () => (
     <div className="flex flex-col gap-2">
       {NAV_ITEMS.map(({ page, label, icon: Icon }) => (
@@ -71,6 +73,12 @@ export default function LeftNavbar({
           <span className="truncate">{label}</span>
         </button>
       ))}
+      {isAdmin ? (
+        <button type="button" onClick={() => handleNavigation("admin")} className={itemClass("admin")}> 
+          <Shield className="h-5 w-5 shrink-0" />
+          <span className="truncate">Admin Console</span>
+        </button>
+      ) : null}
     </div>
   );
 

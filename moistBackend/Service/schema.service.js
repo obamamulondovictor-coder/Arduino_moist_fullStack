@@ -5,6 +5,8 @@ const {
   CREATE_USER_OAUTH_ACCOUNTS,
   CREATE_USER_SESSIONS,
 } = require("./auth.service");
+const { CREATE_AUDIT_LOGS, CREATE_API_METRICS } = require("./audit.service");
+const { CREATE_NOTIFICATIONS, CREATE_NOTIFICATION_PREFERENCES } = require("./notification.service");
 
 const COLUMN_ADDITIONS = {
   soil_readings: [
@@ -42,6 +44,7 @@ const COLUMN_ADDITIONS = {
     ["original_name", "VARCHAR(255) NULL"],
     ["uploaded_by", "VARCHAR(100) NULL"],
     ["confirmed_at", "DATETIME NULL"],
+    ["patch_notes", "TEXT NULL"],
   ],
 };
 
@@ -114,6 +117,7 @@ const CREATE_FIRMWARE_RELEASES = `CREATE TABLE IF NOT EXISTS firmware_releases (
   original_name VARCHAR(255) NULL,
   uploaded_by VARCHAR(100) NULL,
   confirmed_at DATETIME NULL,
+  patch_notes TEXT NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 )`;
 
@@ -208,6 +212,10 @@ async function ensureSchema() {
     await db.execute(CREATE_AUTH_EMAIL_CODES);
     await db.execute(CREATE_USER_OAUTH_ACCOUNTS);
     await db.execute(CREATE_USER_SESSIONS);
+    await db.execute(CREATE_AUDIT_LOGS);
+    await db.execute(CREATE_API_METRICS);
+    await db.execute(CREATE_NOTIFICATIONS);
+    await db.execute(CREATE_NOTIFICATION_PREFERENCES);
     return true;
   } catch (error) {
     console.error("Schema upgrade skipped:", error.message);
