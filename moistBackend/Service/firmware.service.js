@@ -66,6 +66,7 @@ function mapRelease(row) {
     originalName: row.original_name || null,
     uploadedBy: row.uploaded_by || null,
     confirmedAt: row.confirmed_at || null,
+    patchNotes: row.patch_notes || null,
     createdAt: row.created_at || null,
     downloadUrl: "/api/firmware/latest.bin",
   };
@@ -73,7 +74,7 @@ function mapRelease(row) {
 
 async function getLatestRelease() {
   const [rows] = await db.execute(
-    `SELECT id, version, channel, pathname, blob_url, sha256, size_bytes, min_flash_mb, supported_chip, status, is_active, original_name, uploaded_by, confirmed_at, created_at
+    `SELECT id, version, channel, pathname, blob_url, sha256, size_bytes, min_flash_mb, supported_chip, status, is_active, original_name, uploaded_by, confirmed_at, patch_notes, created_at
      FROM firmware_releases
      WHERE is_active = 1
      ORDER BY created_at DESC
@@ -84,7 +85,7 @@ async function getLatestRelease() {
 
 async function getReleaseById(id) {
   const [rows] = await db.execute(
-    `SELECT id, version, channel, pathname, blob_url, sha256, size_bytes, min_flash_mb, supported_chip, status, is_active, original_name, uploaded_by, confirmed_at, created_at
+    `SELECT id, version, channel, pathname, blob_url, sha256, size_bytes, min_flash_mb, supported_chip, status, is_active, original_name, uploaded_by, confirmed_at, patch_notes, created_at
      FROM firmware_releases WHERE id = ? LIMIT 1`,
     [Number(id)],
   );
@@ -93,7 +94,7 @@ async function getReleaseById(id) {
 
 async function listReleases() {
   const [rows] = await db.execute(
-    `SELECT id, version, channel, pathname, blob_url, sha256, size_bytes, min_flash_mb, supported_chip, status, is_active, original_name, uploaded_by, confirmed_at, created_at
+    `SELECT id, version, channel, pathname, blob_url, sha256, size_bytes, min_flash_mb, supported_chip, status, is_active, original_name, uploaded_by, confirmed_at, patch_notes, created_at
      FROM firmware_releases
      ORDER BY is_active DESC, created_at DESC, id DESC`,
   );
@@ -170,7 +171,7 @@ async function withTransaction(work) {
   }
 }
 
-async function uploadRelease({ versionInput, channel = "prod", buffer, originalName, uploadedBy }) {
+async function uploadRelease({ versionInput, channel = "prod", buffer, originalName, uploadedBy, patchNotes }) {
   const version = normalizeVersion(versionInput);
   if (!buffer || !Buffer.isBuffer(buffer) || buffer.length === 0) {
     throw Object.assign(new Error("A non-empty .bin file is required"), { statusCode: 400 });
@@ -226,8 +227,8 @@ async function uploadRelease({ versionInput, channel = "prod", buffer, originalN
 
       await conn.execute(
         `INSERT INTO firmware_releases
-          (version, channel, pathname, blob_url, sha256, size_bytes, min_flash_mb, supported_chip, status, is_active, original_name, uploaded_by, confirmed_at)
-         VALUES (?, ?, ?, NULL, ?, ?, 4, 'ESP32', ?, ?, ?, ?, ?)
+          (version, channel, pathname, blob_url, sha256, size_bytes, min_flash_mb, supported_chip, status, is_active, original_name, uploaded_by, confirmed_at, patch_notes)
+         VALUES (?, ?, ?, NULL, ?, ?, 4, 'ESP32', ?, ?, ?, ?, ?, ?)
          ON DUPLICATE KEY UPDATE
           channel = VALUES(channel),
           pathname = VALUES(pathname),
@@ -240,7 +241,8 @@ async function uploadRelease({ versionInput, channel = "prod", buffer, originalN
           is_active = VALUES(is_active),
           original_name = VALUES(original_name),
           uploaded_by = VALUES(uploaded_by),
-          confirmed_at = VALUES(confirmed_at)`,
+          confirmed_at = VALUES(confirmed_at),
+          patch_notes = VALUES(patch_notes)`,
         [
           version,
           channel,
@@ -252,6 +254,7 @@ async function uploadRelease({ versionInput, channel = "prod", buffer, originalN
           originalName ? String(originalName).slice(0, 255) : filename,
           uploadedBy || null,
           nextStatus === "active" ? new Date() : null,
+          patchNotes ? String(patchNotes).slice(0, 2000) : null,
         ],
       );
 

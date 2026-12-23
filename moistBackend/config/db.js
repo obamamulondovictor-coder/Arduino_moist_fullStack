@@ -6,6 +6,8 @@ const dotenv = require("dotenv");
 dotenv.config()
 
 const mysql = require("mysql2/promise");
+//added the ssl for prevent the 500 error due to 
+//erro -> auth error: Server requested authentication using caching_sha2_password, which needs the server's RSA public key. Retrieving that key over a connection without TLS lets anyone on the network path substitute their own key and recover the password, so it is disabled by default. Connect over TLS (`ssl` option), provide the trusted key with the `serverPublicKey` option, or set `allowPublicKeyRetrieval` to `true` to accept this risk.
 
 const pool = mysql.createPool({
   host: process.env.MYSQL_HOST || process.env.DB_HOST || "localhost",
@@ -19,6 +21,7 @@ const pool = mysql.createPool({
     process.env.MYSQL_DATABASE ||
     process.env.DB_NAME ||
     "soilSystemDB",
+  ssl: process.env.MYSQL_SSL === "true" ? { rejectUnauthorized: true } : false,
   waitForConnections: true,
   connectionLimit: 10,
   queueLimit: 0,

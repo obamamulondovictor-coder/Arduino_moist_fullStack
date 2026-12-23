@@ -78,7 +78,63 @@ CREATE TABLE IF NOT EXISTS firmware_releases (
   original_name VARCHAR(255) NULL,
   uploaded_by VARCHAR(100) NULL,
   confirmed_at DATETIME NULL,
+  patch_notes TEXT NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS notifications (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  user_id VARCHAR(100) NOT NULL,
+  device_mac VARCHAR(32) NULL,
+  type VARCHAR(40) NOT NULL,
+  severity VARCHAR(20) NOT NULL DEFAULT 'info',
+  title VARCHAR(255) NOT NULL,
+  message TEXT NOT NULL,
+  metadata_json JSON NULL,
+  is_read TINYINT(1) NOT NULL DEFAULT 0,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  KEY idx_notifications_user_created (user_id, created_at),
+  KEY idx_notifications_user_read (user_id, is_read)
+);
+
+CREATE TABLE IF NOT EXISTS notification_preferences (
+  user_id VARCHAR(100) PRIMARY KEY,
+  in_app_enabled TINYINT(1) NOT NULL DEFAULT 1,
+  email_enabled TINYINT(1) NOT NULL DEFAULT 1,
+  push_enabled TINYINT(1) NOT NULL DEFAULT 0,
+  notify_pump_events TINYINT(1) NOT NULL DEFAULT 1,
+  notify_firmware_updates TINYINT(1) NOT NULL DEFAULT 1,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  user_id VARCHAR(100) NULL,
+  actor_email VARCHAR(255) NULL,
+  action VARCHAR(100) NOT NULL,
+  target_type VARCHAR(50) NULL,
+  target_id VARCHAR(100) NULL,
+  status VARCHAR(20) NOT NULL DEFAULT 'ok',
+  message VARCHAR(500) NULL,
+  metadata_json JSON NULL,
+  ip_address VARCHAR(100) NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  KEY idx_audit_logs_created (created_at),
+  KEY idx_audit_logs_user (user_id),
+  KEY idx_audit_logs_action (action)
+);
+
+CREATE TABLE IF NOT EXISTS api_metrics (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  method VARCHAR(10) NOT NULL,
+  route VARCHAR(255) NOT NULL,
+  status_code INT NOT NULL,
+  duration_ms INT NOT NULL,
+  user_id VARCHAR(100) NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  KEY idx_api_metrics_created (created_at),
+  KEY idx_api_metrics_route (route, created_at),
+  KEY idx_api_metrics_status (status_code, created_at)
 );
 
 CREATE TABLE IF NOT EXISTS user_oauth_accounts (

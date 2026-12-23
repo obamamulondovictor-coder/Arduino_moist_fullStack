@@ -25,6 +25,7 @@ export default function AdminFirmwarePanel() {
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [version, setVersion] = useState("v1.0.0");
+  const [patchNotes, setPatchNotes] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [error, setError] = useState("");
 
@@ -49,7 +50,7 @@ export default function AdminFirmwarePanel() {
     }
     setBusy("upload"); setError("");
     try {
-      const result = await uploadFirmwareRelease(file, version.trim());
+      const result = await uploadFirmwareRelease(file, version.trim(), patchNotes.trim());
       sileo.success({ title: result.skipped ? "Already up to date" : "Firmware uploaded", description: result.skipped ? "Same version + SHA-256 already exists." : `Stored as ${result.release?.status || "staging"}.` });
       setFile(null);
       await load();
@@ -94,6 +95,10 @@ export default function AdminFirmwarePanel() {
           <UploadCloud className="h-4 w-4" /> {busy === "upload" ? "Uploading..." : "Upload"}
         </button>
       </div>
+      <label className="block">
+        <span className="block text-xs text-[var(--text-muted)] mb-1">Patch notes (sent to device owners on confirm)</span>
+        <textarea value={patchNotes} onChange={(e) => setPatchNotes(e.target.value)} rows={2} placeholder="Fixes Wi-Fi reconnect drop and updates pump safety timeout." className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface-soft)] px-3 py-2.5 text-sm" />
+      </label>
       <p className="text-xs text-[var(--text-muted)]">Naming: <code>agrisense-esp32wroom-&lt;version&gt;-prod.bin</code> · path: <code>firmware/esp32wroom/&lt;version&gt;/...</code> · same version+SHA is skipped.</p>
 
       {error ? <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-700 flex gap-2"><AlertTriangle className="h-4 w-4 mt-0.5" />{error}</div> : null}
