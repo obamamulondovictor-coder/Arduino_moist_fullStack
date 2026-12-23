@@ -20,8 +20,11 @@ export interface BackendDevice {
 
 export interface FirmwareRelease {
   version: string;
+  channel?: string;
   blobUrl: string;
+  downloadUrl?: string;
   sha256: string;
+  sizeBytes?: number;
   minFlashMB: number;
   supportedChip: string;
 }

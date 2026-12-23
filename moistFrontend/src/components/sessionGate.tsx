@@ -14,8 +14,15 @@ import { sileo } from "sileo";
 import { useAccount } from "../hooks/accountContext";
 import { useTheme } from "../hooks/useTheme";
 import {
+  readRememberedProfiles,
+  removeRememberedProfile,
+  type RememberedProfile,
+} from "../lib/rememberedProfiles";
+import {
   fetchAuthProviders,
   getAuthStartUrl,
+  loginPasswordAccount,
+  registerPasswordAccount,
   requestEmailSignInCode,
   verifyEmailSignInCode,
   type AuthProviders,
@@ -64,9 +71,12 @@ export default function SessionGate({ children }: { children: ReactNode }) {
     google: false,
     emailCode: false,
   });
-  const [mode, setMode] = useState<"choose" | "email">("choose");
+  const [mode, setMode] = useState<"choose" | "email" | "password">("choose");
+  const [profiles, setProfiles] = useState<RememberedProfile[]>(() => readRememberedProfiles());
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [isRegistering, setIsRegistering] = useState(false);
   const [code, setCode] = useState("");
   const [codeSent, setCodeSent] = useState(false);
   const [devCode, setDevCode] = useState<string | null>(null);
@@ -90,8 +100,53 @@ export default function SessionGate({ children }: { children: ReactNode }) {
 
   if (authenticated) return <>{children}</>;
 
-  const handleOAuth = (provider: "github" | "google") => {
-    window.location.assign(getAuthStartUrl(provider));
+  const handleOAuth = (provider: "github" | "google", loginHint?: string) => {
+    window.location.assign(getAuthStartUrl(provider, loginHint));
+  };
+
+  const handleChooseProfile = (profile: RememberedProfile) => {
+    setError("");
+    setInfo("");
+    if (profile.lastProvider === "github" || profile.lastProvider === "google") {
+      handleOAuth(profile.lastProvider, profile.email);
+      return;
+    }
+    setEmail(profile.email);
+    setMode("password");
+    setIsRegistering(false);
+    setInfo(`Sign in with your password for ${profile.email}.`);
+  };
+
+  const handleForgetProfile = (profileEmail: string) => {
+    removeRememberedProfile(profileEmail);
+    setProfiles(readRememberedProfiles());
+  };
+
+  const handlePasswordSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setError("");
+    if (!EMAIL_PATTERN.test(email.trim())) {
+      setError("Enter a valid email address.");
+      return;
+    }
+    if (password.length < 8) {
+      setError("Password must be at least 8 characters.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const result = isRegistering
+        ? await registerPasswordAccount(email.trim(), password, wasDeleted ? fullName.trim() : "")
+        : await loginPasswordAccount(email.trim(), password);
+      signInWithSession(result.user);
+      setProfiles(readRememberedProfiles());
+      sileo.success({ title: isRegistering ? "Account created" : "Signed in", description: "Welcome to AgriSense." });
+      navigate("/dashboard");
+    } catch (passwordError) {
+      setError(passwordError instanceof Error ? passwordError.message : "Sign-in failed.");
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleSendCode = async (event: FormEvent<HTMLFormElement>) => {
@@ -144,8 +199,11 @@ export default function SessionGate({ children }: { children: ReactNode }) {
     setCodeSent(false);
     setCode("");
     setDevCode(null);
+    setPassword("");
+    setIsRegistering(false);
     setError("");
     setInfo("");
+    setProfiles(readRememberedProfiles());
   };
 
   return (
@@ -192,6 +250,51 @@ export default function SessionGate({ children }: { children: ReactNode }) {
 
         {mode === "choose" ? (
           <div className="space-y-3">
+            {profiles.length > 0 ? (
+              <div className="space-y-2 pb-1">
+                <p className="text-xs font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                  Remembered profiles
+                </p>
+                {profiles.map((profile) => (
+                  <div
+                    key={profile.email}
+                    className="flex items-center gap-2.5 rounded-xl border border-[var(--border)] bg-[var(--surface-soft)] px-3 py-2"
+                  >
+                    {profile.avatarUrl ? (
+                      <img
+                        src={profile.avatarUrl}
+                        alt=""
+                        className="h-8 w-8 rounded-full object-cover"
+                      />
+                    ) : (
+                      <span className="flex h-8 w-8 items-center justify-center rounded-full bg-emerald-700 text-xs font-bold text-white">
+                        {profile.displayName.slice(0, 1).toUpperCase()}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleChooseProfile(profile)}
+                      className="min-w-0 flex-1 text-left"
+                    >
+                      <span className="block truncate text-sm font-semibold text-[var(--text)]">
+                        {profile.displayName}
+                      </span>
+                      <span className="block truncate text-xs text-[var(--text-muted)]">
+                        {profile.email} · {profile.lastProvider}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleForgetProfile(profile.email)}
+                      className="rounded-lg px-2 py-1 text-xs text-[var(--text-muted)] hover:text-[var(--danger)]"
+                      aria-label={`Forget ${profile.email}`}
+                    >
+                      Forget
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : null}
             <button
               type="button"
               onClick={() => handleOAuth("github")}
@@ -223,6 +326,21 @@ export default function SessionGate({ children }: { children: ReactNode }) {
               <Mail className="text-base" />
               Email me a sign-in code
             </button>
+            {providers.password !== false ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setMode("password");
+                  setIsRegistering(false);
+                  setError("");
+                  setInfo("");
+                }}
+                className="flex w-full items-center justify-center gap-2.5 rounded-xl border border-[var(--border)] bg-[var(--surface-soft)] px-4 py-3 text-sm font-semibold text-[var(--text)] transition-colors hover:border-emerald-500"
+              >
+                <KeyRound className="text-base" />
+                Email &amp; password
+              </button>
+            ) : null}
 
             {!providers.github || !providers.google || !providers.emailCode ? (
               <p className="text-xs text-[var(--text-muted)] leading-relaxed pt-1">
@@ -237,6 +355,72 @@ export default function SessionGate({ children }: { children: ReactNode }) {
               Sign-outs sync instantly across all open tabs.
             </div>
           </div>
+        ) : mode === "password" ? (
+          <form onSubmit={handlePasswordSubmit} className="space-y-4">
+            {isRegistering || wasDeleted ? (
+              <label className="block">
+                <span className="block text-xs text-[var(--text-soft)] mb-1">Full Name</span>
+                <input
+                  type="text"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  placeholder="Your name"
+                  className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface-soft)] px-3 py-2.5 text-sm text-[var(--text)] focus:outline-none focus:border-emerald-500"
+                />
+              </label>
+            ) : null}
+            <label className="block">
+              <span className="block text-xs text-[var(--text-soft)] mb-1">Email address</span>
+              <input
+                type="email"
+                autoComplete="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@example.com"
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface-soft)] px-3 py-2.5 text-sm text-[var(--text)] focus:outline-none focus:border-emerald-500"
+              />
+            </label>
+            <label className="block">
+              <span className="block text-xs text-[var(--text-soft)] mb-1">Password</span>
+              <input
+                type="password"
+                autoComplete={isRegistering ? "new-password" : "current-password"}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="At least 8 characters"
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface-soft)] px-3 py-2.5 text-sm text-[var(--text)] focus:outline-none focus:border-emerald-500"
+              />
+            </label>
+            {info ? <p className="text-xs text-[var(--text-muted)]">{info}</p> : null}
+            {error ? <p className="text-sm text-[var(--danger)]">{error}</p> : null}
+            <button
+              type="submit"
+              disabled={busy}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 px-4 py-3 text-sm font-semibold text-white transition-colors disabled:opacity-50"
+            >
+              {busy ? <Loader2 className="text-base animate-spin" /> : <KeyRound className="text-base" />}
+              {isRegistering ? "Create account" : "Sign in"}
+            </button>
+            <div className="flex items-center justify-between text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsRegistering((previous) => !previous);
+                  setError("");
+                }}
+                className="text-[var(--text-muted)] hover:text-[var(--text)]"
+              >
+                {isRegistering ? "Already have an account? Sign in" : "Need an account? Register"}
+              </button>
+              <button
+                type="button"
+                onClick={resetEmailFlow}
+                className="text-[var(--text-muted)] hover:text-[var(--text)]"
+              >
+                All sign-in options
+              </button>
+            </div>
+          </form>
         ) : codeSent ? (
           <form onSubmit={handleVerifyCode} className="space-y-4">
             {wasDeleted ? (

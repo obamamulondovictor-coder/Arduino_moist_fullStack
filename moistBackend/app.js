@@ -1,20 +1,67 @@
 ﻿const express = require("express");
 const cors = require("cors");
+const rateLimit = require("express-rate-limit");
+const db = require("./config/db");
 
 const soilRoute = require("./Routes/soildRoute.route");
 const deviceRoute = require("./Routes/device.route");
 const apiRoute = require("./Routes/api.route");
 
 const app = express();
+app.set("trust proxy", 1);
+app.disable("x-powered-by");
 
-app.use(express.json());
-app.use(cors());
+const FRONTEND_ORIGINS = (process.env.FRONTEND_ORIGIN || process.env.FRONTEND_URL || "http://localhost:5173")
+  .split(",")
+  .map((v) => v.trim())
+  .filter(Boolean);
+
+function corsOrigin(origin, callback) {
+  if (!origin) return callback(null, true);
+  if (FRONTEND_ORIGINS.includes(origin)) return callback(null, true);
+  if (/^https:\/\/[a-z0-9-]+\.vercel\.app$/.test(origin)) return callback(null, true);
+  return callback(null, false);
+}
+
+function json429(message) {
+  return (_req, res) => res.status(429).json({ success: false, message });
+}
+
+const generalLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 100,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: json429("Too many requests. Please try again later."),
+});
+
+app.use(express.json({ limit: "256kb" }));
+app.use(cors({ origin: corsOrigin, credentials: true }));
+app.use("/api", generalLimiter);
 
 app.get("/", (req, res) => {
   return res.status(200).json({
     message: "Soil Moisture Server Up And Running",
     status: "ON",
   });
+});
+
+app.get("/api/health", async (_req, res) => {
+  let database = "disconnected";
+  let hasActiveFirmware = false;
+  try {
+    const conn = await db.getConnection();
+    conn.release();
+    database = "connected";
+    const [rows] = await db.execute(
+      "SELECT COUNT(*) AS total FROM firmware_releases WHERE is_active = 1",
+    );
+    hasActiveFirmware = Number(rows?.[0]?.total || 0) > 0;
+  } catch {
+    // report degraded health without internals
+  }
+  const ok = database === "connected";
+  return res.status(ok ? 200 : 503).json({ ok, db: database, hasActiveFirmware });
 });
 
 app.use("/api", apiRoute);
@@ -30,6 +77,12 @@ app.use((req, res) => {
 
 app.use((error, req, res, _next) => {
   console.error("Unhandled error:", error.message);
+  if (error?.type === "entity.too.large") {
+    return res.status(413).json({ success: false, message: "Request too large" });
+  }
+  if (error?.type === "entity.parse.failed") {
+    return res.status(400).json({ success: false, message: "Invalid JSON payload" });
+  }
   return res.status(500).json({
     success: false,
     message: "Internal Server Error",

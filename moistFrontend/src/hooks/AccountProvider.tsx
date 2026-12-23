@@ -10,6 +10,16 @@ import {
   type Account,
 } from "../lib/account";
 import { broadcastAuthEvent, subscribeAuthEvents } from "../lib/authSync";
+import {
+  rememberProfile,
+  removeRememberedProfile,
+  type RememberedProvider,
+} from "../lib/rememberedProfiles";
+
+function toRememberedProvider(provider: string | null | undefined): RememberedProvider {
+  if (provider === "github" || provider === "google" || provider === "password") return provider;
+  return "email";
+}
 import { AccountContext, type AccountContextValue } from "./accountContext";
 import { clearSessionToken, fetchMe, getStoredToken, type SessionUser } from "../services/api";
 
@@ -63,10 +73,17 @@ export default function AccountProvider({ children }: { children: ReactNode }) {
         fullName: user.fullName || previous?.fullName || user.email.split("@")[0],
         avatarUrl: user.avatarUrl ?? previous?.avatarUrl ?? null,
         provider: user.provider || previous?.provider || "session",
+        role: (user as any).role || previous?.role || (user.email && ["obamamulondovictor@gmail.com","obamamulondo6@gmail.com"].includes(user.email.toLowerCase()) ? "admin" : "user"),
         joinedAt: previous?.joinedAt || DEFAULT_ACCOUNT.joinedAt,
       };
       localStorage.setItem(ACCOUNT_KEY, JSON.stringify(next));
       localStorage.setItem(SESSION_KEY, "active");
+      rememberProfile({
+        email: next.email,
+        displayName: next.fullName,
+        avatarUrl: next.avatarUrl ?? null,
+        lastProvider: toRememberedProvider(next.provider),
+      });
       setAccount(next);
       setSession({ authenticated: true, wasDeleted: false });
     } catch {
@@ -163,10 +180,17 @@ export default function AccountProvider({ children }: { children: ReactNode }) {
       fullName: user.fullName || previous?.fullName || user.email.split("@")[0],
       avatarUrl: user.avatarUrl ?? previous?.avatarUrl ?? null,
       provider: user.provider || previous?.provider || "session",
+      role: user.role || previous?.role || (["obamamulondovictor@gmail.com","obamamulondo6@gmail.com"].includes((user.email||"").toLowerCase()) ? "admin" : "user"),
       joinedAt: previous?.joinedAt || DEFAULT_ACCOUNT.joinedAt,
     };
     localStorage.setItem(ACCOUNT_KEY, JSON.stringify(next));
     localStorage.setItem(SESSION_KEY, "active");
+    rememberProfile({
+      email: next.email,
+      displayName: next.fullName,
+      avatarUrl: next.avatarUrl ?? null,
+      lastProvider: toRememberedProvider(next.provider),
+    });
     setAccount(next);
     setSession({ authenticated: true, wasDeleted: false });
     notifyAccountChange();
@@ -182,6 +206,8 @@ export default function AccountProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const deleteAccount = useCallback(() => {
+    const email = readAccount()?.email;
+    if (email) removeRememberedProfile(email);
     applySignedOut(true);
     setAccount(null);
     setSession({ authenticated: false, wasDeleted: true });
