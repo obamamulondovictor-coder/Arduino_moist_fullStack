@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -78,6 +78,7 @@ export default function DeviceSetupHelp() {
   const [progress, setProgress] = useState<number>(0);
   const [release, setRelease] = useState<FirmwareRelease | null>(null);
   const [cachedReady, setCachedReady] = useState<boolean>(false);
+  const [updateAvailable, setUpdateAvailable] = useState<boolean>(false);
   const [deviceInfo, setDeviceInfo] = useState<DeviceInfo | null>(null);
   const [form, setForm] = useState<{ name: string; locationLabel: string }>({
     name: "",
@@ -102,10 +103,10 @@ export default function DeviceSetupHelp() {
     releaseRef.current = release;
   }, [release]);
 
-  const addLog = (message: string) => {
+  const addLog = useCallback((message: string) => {
     const line = `[${new Date().toLocaleTimeString()}] ${message}`;
     setLogs((previous) => [...previous.slice(-60), line]);
-  };
+  }, []);
 
   const setCheck = (item: ChecklistItem) => {
     setChecklist((previous) => [...previous.filter((entry) => entry.id !== item.id), item]);
@@ -176,7 +177,7 @@ export default function DeviceSetupHelp() {
       const pending = readPendingRegistrations();
       for (const item of pending) {
         try {
-          await registerOwnedDevice(currentAccount, item);
+          await registerOwnedDevice(item);
           removePendingRegistration(item.macAddress);
           addLog(`Offline registration synced for ${item.macAddress}.`);
           window.dispatchEvent(new Event("agrisense-device-change"));
@@ -193,7 +194,7 @@ export default function DeviceSetupHelp() {
       window.clearTimeout(timer);
       window.removeEventListener("online", flushPending);
     };
-  }, []);
+  }, [addLog]);
 
   useEffect(() => {
     const serial = navigator.serial;
@@ -205,7 +206,7 @@ export default function DeviceSetupHelp() {
     return () => serial.removeEventListener("connect", onConnect);
   }, []);
 
-  const loadManifest = async (): Promise<FirmwareRelease | null> => {
+  const loadManifest = useCallback(async (): Promise<FirmwareRelease | null> => {
     try {
       const manifest = await fetchFirmwareLatest();
       setRelease(manifest);
@@ -236,7 +237,38 @@ export default function DeviceSetupHelp() {
       addLog("Backend offline; using cached firmware manifest if available.");
       return manifest;
     }
-  };
+  }, [addLog]);
+
+  useEffect(() => {
+    let active = true;
+    const check = async () => {
+      if (!active || document.hidden) return;
+      const previous = readCachedManifest();
+      const manifest = await loadManifest();
+      if (
+        manifest &&
+        previous &&
+        (previous.version !== manifest.version || previous.sha256 !== manifest.sha256)
+      ) {
+        setUpdateAvailable(true);
+        addLog(`Update available: v${previous.version} -> v${manifest.version}`);
+      }
+    };
+    void check();
+    const interval = window.setInterval(() => void check(), 60000);
+    const onVisibility = () => {
+      if (!document.hidden) void check();
+    };
+    const onFocus = () => void check();
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [addLog, loadManifest]);
 
   const applyInspection = async (
     inspection: Esp32Inspection,
@@ -276,6 +308,26 @@ export default function DeviceSetupHelp() {
         status: check.ok ? "pass" : "fail",
         detail: check.detail,
       });
+    }
+
+    const manifest = releaseRef.current;
+    if (manifest) {
+      const chipOk = String(manifest.supportedChip || "ESP32").toUpperCase() === inspection.chip.toUpperCase();
+      const flashOk = inspection.flashMB >= (Number(manifest.minFlashMB) || 4);
+      setCheck({
+        id: "compat",
+        label: "Firmware compatibility",
+        status: chipOk && flashOk ? "pass" : "fail",
+        detail: chipOk && flashOk
+          ? `${inspection.chip} ${inspection.flashMB}MB meets ${manifest.supportedChip} / ${manifest.minFlashMB}MB+`
+          : `Needs ${manifest.supportedChip} with >= ${manifest.minFlashMB}MB flash (found ${inspection.chip} ${inspection.flashMB}MB)`,
+      });
+      if (!chipOk || !flashOk) {
+        setStatus("no-match");
+        setErrorMsg(`Connected board does not meet firmware requirements (${manifest.supportedChip}, >= ${manifest.minFlashMB}MB flash).`);
+        sileo.error({ title: "Incompatible board", description: `Found ${inspection.chip} ${inspection.flashMB}MB; requires ${manifest.supportedChip} >= ${manifest.minFlashMB}MB.`, duration: 7000 });
+        return;
+      }
     }
     setCheck({
       id: "port",
@@ -506,7 +558,7 @@ export default function DeviceSetupHelp() {
       await inspection.transport.disconnect().catch(() => {});
 
       await new Promise((resolve) => window.setTimeout(resolve, 1800));
-      const session = await fetchSessionUser(currentAccount).catch(() => null);
+      const session = await fetchSessionUser().catch(() => null);
       try {
         const saved = await sendConfigOverSerial(
           inspection.port,
@@ -535,7 +587,7 @@ export default function DeviceSetupHelp() {
         chipModel: inspection.chip,
       };
       try {
-        await registerOwnedDevice(currentAccount, registration);
+        await registerOwnedDevice(registration);
         removePendingRegistration(inspection.mac);
         addLog("Device ownership registered in backend database.");
       } catch {
@@ -584,7 +636,7 @@ export default function DeviceSetupHelp() {
 
     let dbSaved = false;
     try {
-      await updateDeviceConfig(currentAccount, deviceInfo.mac, {
+      await updateDeviceConfig(deviceInfo.mac, {
         deviceName,
         locationLabel: form.locationLabel.trim(),
       });
@@ -602,7 +654,7 @@ export default function DeviceSetupHelp() {
       try {
         await runtimeCheckRef.current?.catch(() => {});
         await inspection.transport.disconnect().catch(() => {});
-        const session = await fetchSessionUser(currentAccount).catch(() => null);
+        const session = await fetchSessionUser().catch(() => null);
         serialSaved = await sendConfigOverSerial(
           inspection.port,
           {
@@ -653,6 +705,11 @@ export default function DeviceSetupHelp() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          {updateAvailable ? (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--danger-soft)] text-[var(--danger)] border border-[var(--danger-border)] px-3 py-1 text-xs font-semibold">
+              <RefreshCw className="text-sm" /> Update available{release ? ` v${release.version}` : ""}
+            </span>
+          ) : null}
           {cachedReady ? (
             <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] border border-emerald-400/30 px-3 py-1 text-xs font-semibold">
               <CheckCircle2 className="text-sm" /> Offline-ready firmware cached

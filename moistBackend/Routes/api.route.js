@@ -5,15 +5,27 @@ const firmwareService = require("../Service/firmware.service");
 const authService = require("../Service/auth.service");
 const {
   authenticate,
+  requireAdmin,
   deriveUserId,
   issueSessionToken,
   signState,
   verifyState,
 } = require("../Middleware/auth");
+const rateLimit = require("express-rate-limit");
 
 const router = express.Router();
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const OAUTH_STATE_COOKIE = "agrisense_oauth_state";
+
+function json429(message) {
+  return (_req, res) => res.status(429).json({ success: false, message });
+}
+const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 5, standardHeaders: true, legacyHeaders: false, handler: json429("Too many auth attempts. Please try again later.") });
+const emailRequestLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 3, standardHeaders: true, legacyHeaders: false, handler: json429("Too many code requests. Please wait before trying again.") });
+const emailVerifyLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 5, standardHeaders: true, legacyHeaders: false, handler: json429("Too many code attempts. Please request a new code later.") });
+const oauthLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 20, standardHeaders: true, legacyHeaders: false, handler: json429("Too many OAuth requests. Please try again later.") });
+const firmwareAdminLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false, handler: json429("Too many firmware admin requests. Please try again later.") });
+const firmwareDownloadLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 15, standardHeaders: true, legacyHeaders: false, handler: json429("Too many firmware downloads. Please try again later.") });
 
 function readCookie(req, name) {
   const cookies = String(req.headers.cookie || "").split(";");
@@ -38,7 +50,16 @@ function authError(res, error) {
   return res.status(status).json({ success: false, message: error.message || "Authentication failed" });
 }
 
+function issueAuthenticatedSession(res, user, provider, req) {
+  const token = issueSessionToken(user);
+  authService.recordSession(user.id, token, provider, req.get("user-agent"));
+  return token;
+}
+
 router.post("/auth/session", (req, res) => {
+  if (process.env.NODE_ENV === "production") {
+    return res.status(404).json({ success: false, message: "Not found" });
+  }
   const email = String(req.body?.email || "").trim().toLowerCase();
   const fullName = String(req.body?.fullName || "").trim();
   if (!EMAIL_PATTERN.test(email)) {
@@ -65,6 +86,7 @@ router.get("/auth/me", authenticate, async (req, res) => {
       fullName: record?.full_name || req.authUser.fullName || "",
       avatarUrl: record?.avatar_url || null,
       provider: record?.provider || req.authUser.provider || "session",
+      role: record?.role || req.authUser.role || "user",
       tokenVersion: Number(record?.token_version || 0),
     };
     return res.status(200).json({ success: true, user });
@@ -82,7 +104,7 @@ router.post("/auth/logout-all", authenticate, async (req, res) => {
   }
 });
 
-router.post("/auth/email/request-code", async (req, res) => {
+router.post("/auth/email/request-code", emailRequestLimiter, async (req, res) => {
   try {
     const result = await authService.requestEmailCode(req.body?.email);
     return res.status(200).json({
@@ -96,7 +118,7 @@ router.post("/auth/email/request-code", async (req, res) => {
   }
 });
 
-router.post("/auth/email/verify-code", async (req, res) => {
+router.post("/auth/email/verify-code", emailVerifyLimiter, async (req, res) => {
   try {
     const user = await authService.verifyEmailCode(
       req.body?.email,
@@ -105,7 +127,37 @@ router.post("/auth/email/verify-code", async (req, res) => {
     );
     return res.status(200).json({
       success: true,
-      token: issueSessionToken(user),
+      token: issueAuthenticatedSession(res, user, "email", req),
+      user,
+    });
+  } catch (error) {
+    return authError(res, error);
+  }
+});
+
+router.post("/auth/password/register", authLimiter, async (req, res) => {
+  try {
+    const user = await authService.registerPassword(
+      req.body?.email,
+      req.body?.password,
+      req.body?.fullName,
+    );
+    return res.status(200).json({
+      success: true,
+      token: issueAuthenticatedSession(res, user, "password", req),
+      user,
+    });
+  } catch (error) {
+    return authError(res, error);
+  }
+});
+
+router.post("/auth/password/login", authLimiter, async (req, res) => {
+  try {
+    const user = await authService.loginPassword(req.body?.email, req.body?.password);
+    return res.status(200).json({
+      success: true,
+      token: issueAuthenticatedSession(res, user, "password", req),
       user,
     });
   } catch (error) {
@@ -114,17 +166,19 @@ router.post("/auth/email/verify-code", async (req, res) => {
 });
 
 for (const provider of ["github", "google"]) {
-  router.get(`/auth/${provider}`, (req, res) => {
+  router.get(`/auth/${provider}`, oauthLimiter, (req, res) => {
     if (!authService.getAuthProviders()[provider]) {
       return res.status(503).json({ success: false, message: `${provider} sign-in is not configured` });
     }
     const nonce = crypto.randomBytes(16).toString("hex");
     const state = signState({ provider, nonce });
     setCookie(res, OAUTH_STATE_COOKIE, state, 600);
-    return res.redirect(authService.getOAuthAuthorizeUrl(provider, state, req));
+    return res.redirect(
+      authService.getOAuthAuthorizeUrl(provider, state, req, req.query.login_hint),
+    );
   });
 
-  router.get(`/auth/${provider}/callback`, async (req, res) => {
+  router.get(`/auth/${provider}/callback`, oauthLimiter, async (req, res) => {
     const frontend = authService.getFrontendOrigin(req);
     const callbackUrl = `${frontend}/auth/callback`;
     try {
@@ -143,7 +197,7 @@ for (const provider of ["github", "google"]) {
       const accessToken = await authService.exchangeOAuthCode(provider, code, req);
       const profile = await authService.fetchOAuthProfile(provider, accessToken);
       const user = await authService.upsertAuthUser(profile);
-      const sessionToken = issueSessionToken(user);
+      const sessionToken = issueAuthenticatedSession(res, user, provider, req);
       const params = new URLSearchParams({ session: sessionToken, provider });
       return res.redirect(`${callbackUrl}?${params.toString()}`);
     } catch (error) {
@@ -154,36 +208,131 @@ for (const provider of ["github", "google"]) {
   });
 }
 
-router.get("/firmware/latest", async (req, res) => {
+router.get("/firmware/latest", authenticate, async (req, res) => {
+  res.set("Cache-Control", "no-store");
   try {
     const release = await firmwareService.getLatestRelease();
     if (!release) {
       return res.status(404).json({ success: false, message: "No active firmware release" });
     }
-    return res.status(200).json({ success: true, ...release });
+    return res.status(200).json({
+      success: true,
+      version: release.version,
+      channel: release.channel,
+      sha256: release.sha256,
+      sizeBytes: release.sizeBytes,
+      minFlashMB: release.minFlashMB,
+      supportedChip: release.supportedChip,
+      downloadUrl: release.downloadUrl,
+    });
   } catch (error) {
     console.error("getLatestRelease error:", error.message);
     return res.status(500).json({ success: false, message: "Failed to load firmware manifest" });
   }
 });
 
-router.get("/firmware/download", async (req, res) => {
+async function serveActiveFirmware(req, res) {
   try {
     const result = await firmwareService.downloadActiveFirmware();
     if (!result) {
       return res.status(404).json({ success: false, message: "No active firmware release" });
     }
+    if (
+      result.release.pathname &&
+      !(await firmwareService.canReadBlob(req.authUser.id, result.release.pathname))
+    ) {
+      return res.status(403).json({ success: false, message: "Forbidden" });
+    }
     res.set({
       "Content-Type": "application/octet-stream",
-      "Content-Length": String(result.buffer.length),
-      "Cache-Control": "public, max-age=31536000, immutable",
+      "Content-Disposition": `attachment; filename="${result.filename}"`,
+      "Cache-Control": "private, no-store",
       "X-Firmware-Version": result.release.version,
       "X-Firmware-Sha256": result.release.sha256,
+      "X-Content-Type-Options": "nosniff",
     });
-    return res.status(200).send(result.buffer);
+    return result.stream.pipe(res);
   } catch (error) {
     console.error("downloadActiveFirmware error:", error.message);
-    return res.status(502).json({ success: false, message: "Firmware download unavailable" });
+    const status = error.statusCode || 502;
+    return res.status(status).json({ success: false, message: "Firmware download unavailable" });
+  }
+}
+
+router.get("/firmware/latest.bin", authenticate, firmwareDownloadLimiter, serveActiveFirmware);
+router.get("/firmware/download", authenticate, firmwareDownloadLimiter, serveActiveFirmware);
+
+router.get("/firmware/releases", authenticate, requireAdmin, async (_req, res) => {
+  try {
+    const releases = await firmwareService.listReleases();
+    return res.status(200).json({ success: true, data: releases });
+  } catch (error) {
+    console.error("listReleases error:", error.message);
+    return res.status(500).json({ success: false, message: "Failed to load firmware releases" });
+  }
+});
+
+router.post(
+  "/firmware/upload",
+  authenticate,
+  requireAdmin,
+  firmwareAdminLimiter,
+  express.raw({ type: ["application/octet-stream", "application/x-binary"], limit: "8mb" }),
+  async (req, res) => {
+    try {
+      const version = String(req.query.version || req.body?.version || "");
+      const channel = String(req.query.channel || "prod");
+      const originalName = String(req.query.filename || req.headers["x-firmware-filename"] || "");
+      const buffer = Buffer.isBuffer(req.body) ? req.body : null;
+      const result = await firmwareService.uploadRelease({
+        versionInput: version,
+        channel,
+        buffer,
+        originalName,
+        uploadedBy: req.authUser.id,
+      });
+      const status = result.skipped ? 200 : 201;
+      return res.status(status).json({ success: true, ...result });
+    } catch (error) {
+      if (error.statusCode) {
+        return res.status(error.statusCode).json({ success: false, message: error.message });
+      }
+      console.error("uploadRelease error:", error.message);
+      return res.status(500).json({ success: false, message: "Failed to upload firmware" });
+    }
+  },
+);
+
+router.post("/firmware/:id/confirm", authenticate, requireAdmin, firmwareAdminLimiter, async (req, res) => {
+  try {
+    const result = await firmwareService.confirmRelease(req.params.id);
+    return res.status(200).json({ success: true, ...result });
+  } catch (error) {
+    if (error.statusCode) return res.status(error.statusCode).json({ success: false, message: error.message });
+    console.error("confirmRelease error:", error.message);
+    return res.status(500).json({ success: false, message: "Failed to confirm firmware release" });
+  }
+});
+
+router.post("/firmware/rollback", authenticate, requireAdmin, firmwareAdminLimiter, async (_req, res) => {
+  try {
+    const result = await firmwareService.rollbackToBackup();
+    return res.status(200).json({ success: true, ...result });
+  } catch (error) {
+    if (error.statusCode) return res.status(error.statusCode).json({ success: false, message: error.message });
+    console.error("rollbackRelease error:", error.message);
+    return res.status(500).json({ success: false, message: "Failed to roll back firmware" });
+  }
+});
+
+router.delete("/firmware/backup/:id", authenticate, requireAdmin, firmwareAdminLimiter, async (req, res) => {
+  try {
+    const result = await firmwareService.deleteBackup(req.params.id);
+    return res.status(200).json({ success: true, ...result });
+  } catch (error) {
+    if (error.statusCode) return res.status(error.statusCode).json({ success: false, message: error.message });
+    console.error("deleteBackup error:", error.message);
+    return res.status(500).json({ success: false, message: "Failed to delete backup firmware" });
   }
 });
 

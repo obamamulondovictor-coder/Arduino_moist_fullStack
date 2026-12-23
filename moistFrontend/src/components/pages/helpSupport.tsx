@@ -1,8 +1,12 @@
 import { useNavigate } from "react-router";
 import DeviceSetupHelp from "../DeviceSetupHelp";
+import AdminFirmwarePanel from "../AdminFirmwarePanel";
+import { useAccount } from "../../hooks/accountContext";
 
 export default function HelpPage() {
   const navigate = useNavigate();
+  const { account } = useAccount();
+  const isAdmin = (account?.role || "").toLowerCase() === "admin";
   const faqs: { q: string; a: string }[] = [
     { q: "How do I add a new device?", a: "Register the ESP32 MAC address through the backend /device/register endpoint, then refresh the Devices page." },
     { q: "Why is my device offline?", a: "Check Wi-Fi connectivity, power supply, and backend server availability." },
@@ -18,6 +22,7 @@ export default function HelpPage() {
       </div>
 
       <DeviceSetupHelp />
+      {isAdmin ? <AdminFirmwarePanel /> : null}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-4">
         <div className="min-w-0 rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-sm p-5">

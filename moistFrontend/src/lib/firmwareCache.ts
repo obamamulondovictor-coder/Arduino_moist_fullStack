@@ -1,7 +1,7 @@
-import { getFirmwareDownloadUrl } from "../services/api.ts";
+import { fetchFirmwareBinary } from "../services/api.ts";
 import type { FirmwareRelease } from "./defaults.ts";
 
-const CACHE_NAME = "agrisense-firmware-cache-v1";
+const CACHE_NAME = "esp32-firmware-cache";
 const MANIFEST_KEY = "agrisense-firmware-manifest";
 
 export interface FirmwareBinary {
@@ -9,6 +9,10 @@ export interface FirmwareBinary {
   version: string;
   sha256: string;
   fromCache: boolean;
+}
+
+function cacheKey(release: FirmwareRelease): string {
+  return `/firmware/${release.version}/${release.sha256.toLowerCase()}`;
 }
 
 async function sha256Hex(buffer: ArrayBuffer): Promise<string> {
@@ -23,11 +27,21 @@ async function sha256Hex(buffer: ArrayBuffer): Promise<string> {
     .join("");
 }
 
+async function pruneStaleCache(activeKey: string): Promise<void> {
+  if (!("caches" in window)) return;
+  const cache = await caches.open(CACHE_NAME);
+  const keys = await cache.keys();
+  for (const request of keys) {
+    if (request.url.endsWith(activeKey)) continue;
+    await cache.delete(request);
+  }
+}
+
 export async function loadFirmwareBinary(
   release: FirmwareRelease,
   onLog?: (message: string) => void,
 ): Promise<FirmwareBinary> {
-  const key = `/firmware/${release.version}/${release.sha256.toLowerCase()}`;
+  const key = cacheKey(release);
 
   if ("caches" in window) {
     const cache = await caches.open(CACHE_NAME);
@@ -39,6 +53,7 @@ export async function loadFirmwareBinary(
         onLog?.(
           `Offline-ready firmware v${release.version} loaded from browser cache (SHA-256 verified).`,
         );
+        await pruneStaleCache(key);
         return {
           data: new Uint8Array(buffer),
           version: release.version,
@@ -51,19 +66,8 @@ export async function loadFirmwareBinary(
     }
   }
 
-  let response: Response;
-  try {
-    onLog?.(`Downloading firmware v${release.version} from Vercel Blob...`);
-    response = await fetch(release.blobUrl, { mode: "cors" });
-  } catch {
-    onLog?.("Direct blob fetch blocked by CORS; using backend firmware proxy...");
-    response = await fetch(getFirmwareDownloadUrl());
-  }
-  if (!response.ok) {
-    throw new Error("Firmware download failed: " + response.status);
-  }
-
-  const buffer = await response.arrayBuffer();
+  onLog?.(`Downloading firmware v${release.version} from private Vercel Blob...`);
+  const buffer = await fetchFirmwareBinary();
   const hash = await sha256Hex(buffer);
   if (hash !== release.sha256.toLowerCase()) {
     throw new Error(
@@ -83,6 +87,7 @@ export async function loadFirmwareBinary(
         },
       }),
     );
+    await pruneStaleCache(key);
     onLog?.("Offline-ready firmware cached in browser.");
   }
 
@@ -103,7 +108,7 @@ export function readCachedManifest(): FirmwareRelease | null {
     const raw = localStorage.getItem(MANIFEST_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as FirmwareRelease;
-    if (!parsed.version || !parsed.blobUrl || !parsed.sha256) return null;
+    if (!parsed.version || !parsed.sha256) return null;
     return parsed;
   } catch {
     return null;
@@ -113,9 +118,7 @@ export function readCachedManifest(): FirmwareRelease | null {
 export async function isFirmwareCached(release: FirmwareRelease): Promise<boolean> {
   if (!("caches" in window)) return false;
   const cache = await caches.open(CACHE_NAME);
-  const cached = await cache.match(
-    `/firmware/${release.version}/${release.sha256.toLowerCase()}`,
-  );
+  const cached = await cache.match(cacheKey(release));
   if (!cached) return false;
   const buffer = await cached.arrayBuffer();
   return (await sha256Hex(buffer)) === release.sha256.toLowerCase();

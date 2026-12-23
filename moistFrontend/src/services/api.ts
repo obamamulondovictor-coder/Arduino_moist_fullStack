@@ -25,8 +25,6 @@ export function getStoredToken(): string | null {
 }
 
 export function setStoredToken(token: string): void {
-  cachedToken = token;
-  cachedTokenEmail = null;
   try {
     localStorage.setItem(SESSION_TOKEN_KEY, token);
   } catch {
@@ -208,6 +206,7 @@ export interface SessionUser {
   fullName: string;
   avatarUrl?: string | null;
   provider?: string;
+  role?: string;
   tokenVersion?: number;
 }
 
@@ -215,51 +214,20 @@ export interface AuthProviders {
   github: boolean;
   google: boolean;
   emailCode: boolean;
+  password?: boolean;
 }
 
-let cachedToken: string | null = null;
-let cachedTokenEmail: string | null = null;
-
-async function getSessionToken(account: { email: string; fullName: string }): Promise<string> {
+async function getSessionToken(): Promise<string> {
   const stored = getStoredToken();
   if (stored) return stored;
-  const email = account.email.trim().toLowerCase();
-  if (cachedToken && cachedTokenEmail === email) return cachedToken;
-  const data = (await postRequest("/api/auth/session", {
-    email,
-    fullName: account.fullName,
-  })) as { success?: boolean; token?: string };
-  if (!data.token) throw new Error("Session token unavailable");
-  setStoredToken(data.token);
-  cachedTokenEmail = email;
-  return data.token;
+  throw new Error("Sign in required");
 }
 
-export async function fetchSessionUser(account: {
-  email: string;
-  fullName: string;
-}): Promise<SessionUser> {
-  const stored = getStoredToken();
-  if (stored) {
-    try {
-      return await fetchMe();
-    } catch {
-      clearSessionToken();
-    }
-  }
-  const data = (await postRequest("/api/auth/session", {
-    email: account.email.trim().toLowerCase(),
-    fullName: account.fullName,
-  })) as { success?: boolean; token?: string; user?: SessionUser };
-  if (!data.user || !data.token) throw new Error("Session unavailable");
-  setStoredToken(data.token);
-  cachedTokenEmail = account.email.trim().toLowerCase();
-  return data.user;
+export async function fetchSessionUser(): Promise<SessionUser> {
+  return await fetchMe();
 }
 
 export function clearSessionToken(): void {
-  cachedToken = null;
-  cachedTokenEmail = null;
   try {
     localStorage.removeItem(SESSION_TOKEN_KEY);
   } catch {
@@ -267,8 +235,13 @@ export function clearSessionToken(): void {
   }
 }
 
-export function getAuthStartUrl(provider: "github" | "google"): string {
-  return `${baseUrl}/api/auth/${provider}`;
+export function getAuthStartUrl(
+  provider: "github" | "google",
+  loginHint?: string,
+): string {
+  const url = new URL(`${baseUrl}/api/auth/${provider}`);
+  if (loginHint) url.searchParams.set("login_hint", loginHint);
+  return url.toString();
 }
 
 export async function fetchAuthProviders(): Promise<AuthProviders> {
@@ -280,7 +253,40 @@ export async function fetchAuthProviders(): Promise<AuthProviders> {
     github: Boolean(data.providers?.github),
     google: Boolean(data.providers?.google),
     emailCode: Boolean(data.providers?.emailCode),
+    password: data.providers?.password !== false,
   };
+}
+
+export async function registerPasswordAccount(
+  email: string,
+  password: string,
+  fullName?: string,
+): Promise<{ token: string; user: SessionUser }> {
+  const data = (await postRequest("/api/auth/password/register", {
+    email: email.trim().toLowerCase(),
+    password,
+    fullName: fullName?.trim() || "",
+  })) as { success?: boolean; token?: string; user?: SessionUser; message?: string };
+  if (!data.token || !data.user) {
+    throw new Error(data.message || "Registration failed");
+  }
+  setStoredToken(data.token);
+  return { token: data.token, user: data.user };
+}
+
+export async function loginPasswordAccount(
+  email: string,
+  password: string,
+): Promise<{ token: string; user: SessionUser }> {
+  const data = (await postRequest("/api/auth/password/login", {
+    email: email.trim().toLowerCase(),
+    password,
+  })) as { success?: boolean; token?: string; user?: SessionUser; message?: string };
+  if (!data.token || !data.user) {
+    throw new Error(data.message || "Sign-in failed");
+  }
+  setStoredToken(data.token);
+  return { token: data.token, user: data.user };
 }
 
 export async function requestEmailSignInCode(email: string): Promise<{
@@ -353,16 +359,90 @@ async function apiRequest(
 }
 
 export async function fetchFirmwareLatest(): Promise<FirmwareRelease> {
-  const data = (await request("/api/firmware/latest")) as Partial<FirmwareRelease>;
-  if (!data.version || !data.blobUrl || !data.sha256) {
+  const response = await apiRequest("/api/firmware/latest", {
+    headers: { "Cache-Control": "no-cache" },
+  });
+  if (response.status === 404) {
+    throw new Error("No active firmware release");
+  }
+  if (!response.ok) throw new Error("Firmware manifest unavailable: " + response.status);
+  const data = (await response.json()) as Partial<FirmwareRelease> & {
+    downloadUrl?: string;
+  };
+  const downloadUrl = data.downloadUrl || "/api/firmware/latest.bin";
+  if (!data.version || !data.sha256) {
     throw new Error("Firmware manifest unavailable");
   }
-  return data as FirmwareRelease;
+  return {
+    ...(data as FirmwareRelease),
+    downloadUrl,
+    blobUrl: data.blobUrl || baseUrl + downloadUrl,
+  };
 }
 
 export function getFirmwareDownloadUrl(): string {
-  return baseUrl + "/api/firmware/download";
+  return baseUrl + "/api/firmware/latest.bin";
 }
+
+export async function fetchFirmwareBinary(): Promise<ArrayBuffer> {
+  const response = await apiRequest("/api/firmware/latest.bin", {
+    credentials: "include",
+    headers: { "Cache-Control": "no-cache" },
+  });
+  if (!response.ok) throw new Error("Firmware download failed: " + response.status);
+  return await response.arrayBuffer();
+}
+
+export interface FirmwareReleaseAdmin extends FirmwareRelease {
+  id: number;
+  status?: string;
+  isActive?: boolean;
+  originalName?: string | null;
+  uploadedBy?: string | null;
+  confirmedAt?: string | null;
+  createdAt?: string | null;
+}
+
+export async function fetchFirmwareReleasesAdmin(): Promise<FirmwareReleaseAdmin[]> {
+  const response = await apiRequest("/api/firmware/releases");
+  const data = (await response.json()) as { success?: boolean; data?: FirmwareReleaseAdmin[]; message?: string };
+  if (!response.ok || !data.data) throw new Error(data.message || "Failed to load firmware releases");
+  return data.data;
+}
+
+export async function uploadFirmwareRelease(file: File, version: string): Promise<any> {
+  const body = await file.arrayBuffer();
+  const response = await apiRequest(`/api/firmware/upload?version=${encodeURIComponent(version)}&filename=${encodeURIComponent(file.name)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/octet-stream" },
+    body,
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error((data as any).message || "Firmware upload failed");
+  return data;
+}
+
+export async function confirmFirmwareRelease(id: number): Promise<any> {
+  const response = await apiRequest(`/api/firmware/${id}/confirm`, { method: "POST" });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error((data as any).message || "Confirm failed");
+  return data;
+}
+
+export async function rollbackFirmwareRelease(): Promise<any> {
+  const response = await apiRequest(`/api/firmware/rollback`, { method: "POST" });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error((data as any).message || "Rollback failed");
+  return data;
+}
+
+export async function deleteFirmwareBackup(id: number): Promise<any> {
+  const response = await apiRequest(`/api/firmware/backup/${id}`, { method: "DELETE" });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error((data as any).message || "Delete backup failed");
+  return data;
+}
+
 
 export async function fetchDeviceByMac(mac: string): Promise<RegisteredDevice | null> {
   const response = await apiRequest("/api/devices/by-mac/" + encodeURIComponent(mac));
@@ -377,17 +457,14 @@ export async function fetchDeviceByMac(mac: string): Promise<RegisteredDevice | 
   return { ...data.data, owner: data.owner };
 }
 
-export async function registerOwnedDevice(
-  account: { email: string; fullName: string },
-  payload: {
-    macAddress: string;
-    deviceName: string;
-    locationLabel: string;
-    firmwareVersion?: string;
-    chipModel?: string;
-  },
-): Promise<BackendDevice> {
-  const token = await getSessionToken(account);
+export async function registerOwnedDevice(payload: {
+  macAddress: string;
+  deviceName: string;
+  locationLabel: string;
+  firmwareVersion?: string;
+  chipModel?: string;
+}): Promise<BackendDevice> {
+  const token = await getSessionToken();
   const response = await apiRequest("/api/devices/register", {
     method: "POST",
     headers: {
@@ -408,11 +485,10 @@ export async function registerOwnedDevice(
 }
 
 export async function updateDeviceConfig(
-  account: { email: string; fullName: string },
   mac: string,
   config: { deviceName: string; locationLabel: string },
 ): Promise<BackendDevice> {
-  const token = await getSessionToken(account);
+  const token = await getSessionToken();
   const response = await apiRequest(
     "/api/devices/" + encodeURIComponent(mac) + "/config",
     {

@@ -64,11 +64,65 @@ CREATE TABLE IF NOT EXISTS irrigation_settings (
 );
 
 CREATE TABLE IF NOT EXISTS firmware_releases (
+  id BIGINT AUTO_INCREMENT UNIQUE,
   version VARCHAR(50) PRIMARY KEY,
-  blob_url VARCHAR(1024) NOT NULL,
+  channel VARCHAR(30) NOT NULL DEFAULT 'prod',
+  pathname VARCHAR(512) NULL,
+  blob_url VARCHAR(1024) NULL,
   sha256 CHAR(64) NOT NULL,
+  size_bytes BIGINT NOT NULL DEFAULT 0,
   min_flash_mb INT NOT NULL DEFAULT 4,
   supported_chip VARCHAR(50) NOT NULL DEFAULT 'ESP32',
+  status VARCHAR(20) NOT NULL DEFAULT 'active',
   is_active TINYINT(1) NOT NULL DEFAULT 0,
+  original_name VARCHAR(255) NULL,
+  uploaded_by VARCHAR(100) NULL,
+  confirmed_at DATETIME NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS user_oauth_accounts (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  user_id VARCHAR(100) NOT NULL,
+  provider VARCHAR(30) NOT NULL,
+  provider_user_id VARCHAR(255) NOT NULL,
+  email VARCHAR(255) NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_user_oauth_provider (provider, provider_user_id),
+  KEY idx_user_oauth_user (user_id)
+);
+
+CREATE TABLE IF NOT EXISTS user_sessions (
+  token_hash CHAR(64) PRIMARY KEY,
+  user_id VARCHAR(100) NOT NULL,
+  provider VARCHAR(30) NOT NULL DEFAULT 'session',
+  user_agent VARCHAR(255) NULL,
+  expires_at DATETIME NOT NULL,
+  revoked_at DATETIME NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  KEY idx_user_sessions_user (user_id)
+);
+
+CREATE TABLE IF NOT EXISTS auth_email_codes (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  email VARCHAR(255) NOT NULL,
+  code_hash CHAR(64) NOT NULL,
+  attempts INT NOT NULL DEFAULT 0,
+  expires_at DATETIME NOT NULL,
+  consumed_at DATETIME NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_auth_email_codes_email (email, created_at)
+);
+
+CREATE TABLE IF NOT EXISTS auth_users (
+  user_id VARCHAR(100) PRIMARY KEY,
+  email VARCHAR(255) NOT NULL UNIQUE,
+  full_name VARCHAR(150) NOT NULL DEFAULT '',
+  avatar_url VARCHAR(1024) NULL,
+  provider VARCHAR(30) NOT NULL DEFAULT 'email',
+  password_hash VARCHAR(255) NULL,
+  role VARCHAR(20) NOT NULL DEFAULT 'user',
+  token_version INT NOT NULL DEFAULT 0,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  last_login_at TIMESTAMP NULL
 );
