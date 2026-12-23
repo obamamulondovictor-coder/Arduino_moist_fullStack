@@ -11,6 +11,12 @@ const {
   signState,
   verifyState,
 } = require("../Middleware/auth");
+const { authenticateAdmin } = require("../Middleware/adminAuth");
+const { issueAdminJwt } = require("../Service/adminSession.service");
+const { getPublicKeyPem, hasKeys, RSA_KID } = require("../Service/crypto.service");
+const { recordAudit } = require("../Service/audit.service");
+const notificationService = require("../Service/notification.service");
+const { getAdminOverview, getAdminFailures, getAdminUsers } = require("../Service/admin.service");
 const rateLimit = require("express-rate-limit");
 
 const router = express.Router();
@@ -51,6 +57,11 @@ function authError(res, error) {
 }
 
 function issueAuthenticatedSession(res, user, provider, req) {
+  const isAdmin = String(user?.role || "").toLowerCase() === "admin";
+  // Admin sessions use RSA-signed JWT (RS256). Fallback to legacy token only if keys missing.
+  if (isAdmin && hasKeys()) {
+    return issueAdminJwt(user, provider, req);
+  }
   const token = issueSessionToken(user);
   authService.recordSession(user.id, token, provider, req.get("user-agent"));
   return token;
@@ -102,6 +113,12 @@ router.post("/auth/logout-all", authenticate, async (req, res) => {
   } catch (error) {
     return authError(res, error);
   }
+});
+
+router.get("/auth/jwks", (_req, res) => {
+  const pem = getPublicKeyPem();
+  if (!pem) return res.status(404).json({ success: false, message: "RSA public key not configured" });
+  return res.status(200).json({ success: true, keys: [{ kid: RSA_KID, alg: "RS256", kty: "RSA", use: "sig", publicKeyPem: pem }] });
 });
 
 router.post("/auth/email/request-code", emailRequestLimiter, async (req, res) => {
@@ -283,6 +300,7 @@ router.post(
       const version = String(req.query.version || req.body?.version || "");
       const channel = String(req.query.channel || "prod");
       const originalName = String(req.query.filename || req.headers["x-firmware-filename"] || "");
+      const patchNotes = String(req.query.patchNotes || req.headers["x-firmware-notes"] || "").slice(0, 2000);
       const buffer = Buffer.isBuffer(req.body) ? req.body : null;
       const result = await firmwareService.uploadRelease({
         versionInput: version,
@@ -290,10 +308,13 @@ router.post(
         buffer,
         originalName,
         uploadedBy: req.authUser.id,
+        patchNotes,
       });
+      await recordAudit(req, { action: "firmware.upload", targetType: "firmware_release", targetId: result.release?.id, status: "ok", message: result.skipped ? "Skipped duplicate" : "Uploaded", metadata: { version, channel, skipped: result.skipped } });
       const status = result.skipped ? 200 : 201;
       return res.status(status).json({ success: true, ...result });
     } catch (error) {
+      await recordAudit(req, { action: "firmware.upload", targetType: "firmware_release", status: "error", message: error.message });
       if (error.statusCode) {
         return res.status(error.statusCode).json({ success: false, message: error.message });
       }

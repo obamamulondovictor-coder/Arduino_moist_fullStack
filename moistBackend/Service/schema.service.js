@@ -42,6 +42,7 @@ const COLUMN_ADDITIONS = {
     ["original_name", "VARCHAR(255) NULL"],
     ["uploaded_by", "VARCHAR(100) NULL"],
     ["confirmed_at", "DATETIME NULL"],
+    ["patch_notes", "TEXT NULL"],
   ],
 };
 
@@ -114,6 +115,7 @@ const CREATE_FIRMWARE_RELEASES = `CREATE TABLE IF NOT EXISTS firmware_releases (
   original_name VARCHAR(255) NULL,
   uploaded_by VARCHAR(100) NULL,
   confirmed_at DATETIME NULL,
+  patch_notes TEXT NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 )`;
 
