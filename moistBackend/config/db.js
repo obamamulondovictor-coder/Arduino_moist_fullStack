@@ -21,7 +21,7 @@ const pool = mysql.createPool({
     process.env.MYSQL_DATABASE ||
     process.env.DB_NAME ||
     "soilSystemDB",
-  ssl: process.env.MYSQL_SSL === "true" ? { rejectUnauthorized: true } : false,
+  ssl: process.env.MYSQL_SSL === "true" ? { rejectUnauthorized: false } : false,
   waitForConnections: true,
   connectionLimit: 10,
   queueLimit: 0,
