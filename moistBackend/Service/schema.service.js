@@ -2,6 +2,8 @@ const db = require("../config/db");
 const {
   CREATE_AUTH_USERS,
   CREATE_AUTH_EMAIL_CODES,
+  CREATE_USER_OAUTH_ACCOUNTS,
+  CREATE_USER_SESSIONS,
 } = require("./auth.service");
 
 const COLUMN_ADDITIONS = {
@@ -27,6 +29,19 @@ const COLUMN_ADDITIONS = {
     ["fault", "VARCHAR(50) NULL"],
     ["fault_at", "DATETIME NULL"],
     ["control_reason", "VARCHAR(255) NULL"],
+  ],
+  auth_users: [
+    ["password_hash", "VARCHAR(255) NULL"],
+    ["role", "VARCHAR(20) NOT NULL DEFAULT 'user'"],
+  ],
+  firmware_releases: [
+    ["channel", "VARCHAR(30) NOT NULL DEFAULT 'prod'"],
+    ["pathname", "VARCHAR(512) NULL"],
+    ["size_bytes", "BIGINT NOT NULL DEFAULT 0"],
+    ["status", "VARCHAR(20) NOT NULL DEFAULT 'active'"],
+    ["original_name", "VARCHAR(255) NULL"],
+    ["uploaded_by", "VARCHAR(100) NULL"],
+    ["confirmed_at", "DATETIME NULL"],
   ],
 };
 
@@ -85,12 +100,20 @@ async function getColumnType(table, column) {
 }
 
 const CREATE_FIRMWARE_RELEASES = `CREATE TABLE IF NOT EXISTS firmware_releases (
+  id BIGINT AUTO_INCREMENT UNIQUE,
   version VARCHAR(50) PRIMARY KEY,
-  blob_url VARCHAR(1024) NOT NULL,
+  channel VARCHAR(30) NOT NULL DEFAULT 'prod',
+  pathname VARCHAR(512) NULL,
+  blob_url VARCHAR(1024) NULL,
   sha256 CHAR(64) NOT NULL,
+  size_bytes BIGINT NOT NULL DEFAULT 0,
   min_flash_mb INT NOT NULL DEFAULT 4,
   supported_chip VARCHAR(50) NOT NULL DEFAULT 'ESP32',
+  status VARCHAR(20) NOT NULL DEFAULT 'active',
   is_active TINYINT(1) NOT NULL DEFAULT 0,
+  original_name VARCHAR(255) NULL,
+  uploaded_by VARCHAR(100) NULL,
+  confirmed_at DATETIME NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 )`;
 
@@ -175,8 +198,16 @@ async function ensureSchema() {
       );
     }
     await db.execute(CREATE_FIRMWARE_RELEASES);
+    await db.execute(
+      "ALTER TABLE firmware_releases MODIFY COLUMN blob_url VARCHAR(1024) NULL",
+    );
+    await db.execute(
+      "UPDATE firmware_releases SET status = CASE WHEN is_active = 1 THEN 'active' WHEN status IS NULL OR status = '' THEN 'backup' ELSE status END WHERE status IS NULL OR status = '' OR (is_active = 1 AND status <> 'active')",
+    );
     await db.execute(CREATE_AUTH_USERS);
     await db.execute(CREATE_AUTH_EMAIL_CODES);
+    await db.execute(CREATE_USER_OAUTH_ACCOUNTS);
+    await db.execute(CREATE_USER_SESSIONS);
     return true;
   } catch (error) {
     console.error("Schema upgrade skipped:", error.message);

@@ -1,7 +1,18 @@
 const crypto = require("crypto");
 
-const AUTH_SECRET = process.env.AUTH_SECRET || "agrisense-local-dev-auth-secret";
+const AUTH_SECRET = process.env.AUTH_SECRET || process.env.SESSION_SECRET || "agrisense-local-dev-auth-secret";
 const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+function getAdminEmails() {
+  const raw = process.env.ADMIN_EMAILS || "obamamulondovictor@gmail.com,obamamulondo6@gmail.com";
+  return new Set(
+    raw.split(",").map((v) => v.trim().toLowerCase()).filter(Boolean),
+  );
+}
+
+function isAdminEmail(email) {
+  return getAdminEmails().has(String(email || "").trim().toLowerCase());
+}
 
 function deriveUserId(email) {
   return (
@@ -30,6 +41,7 @@ function issueSessionToken(user) {
     email,
     name: String(user?.fullName || "").trim(),
     provider: String(user?.provider || "session").slice(0, 30),
+    role: String(user?.role || (isAdminEmail(email) ? "admin" : "user")).slice(0, 20),
     tv: Number(user?.tokenVersion || 0),
     exp: Date.now() + TOKEN_TTL_MS,
   });
@@ -116,14 +128,25 @@ async function authenticate(req, res, next) {
     email: payload.email,
     fullName: payload.name,
     provider: payload.provider || "session",
+    role: String(payload.role || (isAdminEmail(payload.email) ? "admin" : "user")),
     tokenVersion: Number(payload.tv || 0),
   };
   req.authToken = token;
   return next();
 }
 
+function requireAdmin(req, res, next) {
+  if (req.authUser?.role !== "admin" && !isAdminEmail(req.authUser?.email)) {
+    return res.status(403).json({ success: false, message: "Admin access required" });
+  }
+  return next();
+}
+
 module.exports = {
   authenticate,
+  requireAdmin,
+  getAdminEmails,
+  isAdminEmail,
   deriveUserId,
   issueSessionToken,
   signState,

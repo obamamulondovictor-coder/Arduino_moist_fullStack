@@ -86,7 +86,7 @@ describe("OAuth + email-code authentication", () => {
   it("GET /api/auth/providers reports configured methods", async () => {
     const res = await request(app).get("/api/auth/providers");
     expect(res.status).toBe(200);
-    expect(res.body.providers).toEqual({ github: true, google: true, emailCode: true });
+    expect(res.body.providers).toEqual({ github: true, google: true, emailCode: true, password: true });
   });
 
   it("GET /api/auth/github redirects to GitHub with signed state cookie", async () => {

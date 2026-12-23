@@ -14,6 +14,8 @@ const CREATE_AUTH_USERS = `CREATE TABLE IF NOT EXISTS auth_users (
   full_name VARCHAR(150) NOT NULL DEFAULT '',
   avatar_url VARCHAR(1024) NULL,
   provider VARCHAR(30) NOT NULL DEFAULT 'email',
+  password_hash VARCHAR(255) NULL,
+  role VARCHAR(20) NOT NULL DEFAULT 'user',
   token_version INT NOT NULL DEFAULT 0,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   last_login_at TIMESTAMP NULL
@@ -30,6 +32,30 @@ const CREATE_AUTH_EMAIL_CODES = `CREATE TABLE IF NOT EXISTS auth_email_codes (
   INDEX idx_auth_email_codes_email (email, created_at)
 )`;
 
+const CREATE_USER_OAUTH_ACCOUNTS = `CREATE TABLE IF NOT EXISTS user_oauth_accounts (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  user_id VARCHAR(100) NOT NULL,
+  provider VARCHAR(30) NOT NULL,
+  provider_user_id VARCHAR(255) NOT NULL,
+  email VARCHAR(255) NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_user_oauth_provider (provider, provider_user_id),
+  KEY idx_user_oauth_user (user_id)
+)`;
+
+const CREATE_USER_SESSIONS = `CREATE TABLE IF NOT EXISTS user_sessions (
+  token_hash CHAR(64) PRIMARY KEY,
+  user_id VARCHAR(100) NOT NULL,
+  provider VARCHAR(30) NOT NULL DEFAULT 'session',
+  user_agent VARCHAR(255) NULL,
+  expires_at DATETIME NOT NULL,
+  revoked_at DATETIME NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  KEY idx_user_sessions_user (user_id)
+)`;
+
+const { isAdminEmail, getAdminEmails } = require("../Middleware/auth");
+
 function getAuthProviders() {
   return {
     github: Boolean(process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET),
@@ -39,6 +65,7 @@ function getAuthProviders() {
         process.env.EMAIL_WEBHOOK_URL ||
         process.env.ALLOW_DEV_EMAIL_CODE === "true",
     ),
+    password: true,
   };
 }
 
@@ -67,7 +94,7 @@ function getFrontendOrigin(req) {
   return `${protocol}://${host}`;
 }
 
-function getOAuthAuthorizeUrl(provider, state, req) {
+function getOAuthAuthorizeUrl(provider, state, req, loginHint) {
   const redirectUri = `${getRedirectBase(req)}/${provider}/callback`;
   if (provider === "github") {
     const params = new URLSearchParams({
@@ -88,6 +115,9 @@ function getOAuthAuthorizeUrl(provider, state, req) {
       prompt: "select_account",
       state,
     });
+    if (loginHint && EMAIL_PATTERN.test(String(loginHint))) {
+      params.set("login_hint", String(loginHint).trim().toLowerCase());
+    }
     return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
   }
   throw Object.assign(new Error("Unsupported OAuth provider"), { statusCode: 400 });
@@ -168,6 +198,7 @@ async function fetchOAuthProfile(provider, accessToken) {
       email: email.trim().toLowerCase(),
       fullName: String(user.name || user.login || "").trim(),
       avatarUrl: typeof user.avatar_url === "string" ? user.avatar_url : null,
+      providerUserId: String(user.id ?? user.login ?? ""),
       provider: "github",
     };
   }
@@ -184,6 +215,7 @@ async function fetchOAuthProfile(provider, accessToken) {
       email: String(user.email).trim().toLowerCase(),
       fullName: String(user.name || "").trim(),
       avatarUrl: typeof user.picture === "string" ? user.picture : null,
+      providerUserId: String(user.sub || ""),
       provider: "google",
     };
   }
@@ -193,7 +225,24 @@ async function fetchOAuthProfile(provider, accessToken) {
 async function ensureAuthTables() {
   await db.execute(CREATE_AUTH_USERS);
   await db.execute(CREATE_AUTH_EMAIL_CODES);
+  await db.execute(CREATE_USER_OAUTH_ACCOUNTS);
+  await db.execute(CREATE_USER_SESSIONS);
   return true;
+}
+
+async function seedDefaultAdmins() {
+  await ensureAuthTables();
+  const emails = [...getAdminEmails()];
+  for (const email of emails) {
+    const userId = deriveUserId(email);
+    await db.execute(
+      `INSERT INTO auth_users (user_id, email, full_name, provider, role, last_login_at)
+       VALUES (?, ?, '', 'seed', 'admin', NULL)
+       ON DUPLICATE KEY UPDATE role = 'admin'`,
+      [userId, email],
+    );
+  }
+  return emails.length;
 }
 
 async function upsertAuthUser(profile) {
@@ -204,19 +253,30 @@ async function upsertAuthUser(profile) {
   const avatarUrl = profile.avatarUrl ? String(profile.avatarUrl).slice(0, 1000) : null;
   const provider = String(profile.provider || "email").slice(0, 30);
 
+  const role = isAdminEmail(email) ? "admin" : "user";
   await db.execute(
-    `INSERT INTO auth_users (user_id, email, full_name, avatar_url, provider, last_login_at)
-     VALUES (?, ?, ?, ?, ?, NOW())
+    `INSERT INTO auth_users (user_id, email, full_name, avatar_url, provider, role, last_login_at)
+     VALUES (?, ?, ?, ?, ?, ?, NOW())
      ON DUPLICATE KEY UPDATE
        full_name = IF(VALUES(full_name) <> '', VALUES(full_name), full_name),
        avatar_url = COALESCE(VALUES(avatar_url), avatar_url),
        provider = VALUES(provider),
+       role = IF(VALUES(role) = 'admin', 'admin', role),
        last_login_at = NOW()`,
-    [userId, email, fullName, avatarUrl, provider],
+    [userId, email, fullName, avatarUrl, provider, role],
   );
 
+  if (profile.providerUserId && (provider === "github" || provider === "google")) {
+    await db.execute(
+      `INSERT INTO user_oauth_accounts (user_id, provider, provider_user_id, email)
+       VALUES (?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE user_id = VALUES(user_id), email = VALUES(email)`,
+      [userId, provider, String(profile.providerUserId).slice(0, 255), email],
+    );
+  }
+
   const [rows] = await db.execute(
-    "SELECT user_id, email, full_name, avatar_url, provider, token_version FROM auth_users WHERE user_id = ?",
+    "SELECT user_id, email, full_name, avatar_url, provider, role, token_version FROM auth_users WHERE user_id = ?",
     [userId],
   );
   const row = rows[0] || {};
@@ -233,7 +293,7 @@ async function upsertAuthUser(profile) {
 async function getAuthUser(userId) {
   try {
     const [rows] = await db.execute(
-      "SELECT user_id, email, full_name, avatar_url, provider, token_version FROM auth_users WHERE user_id = ?",
+      "SELECT user_id, email, full_name, avatar_url, provider, role, token_version FROM auth_users WHERE user_id = ?",
       [userId],
     );
     return rows[0] || null;
@@ -259,6 +319,107 @@ async function revokeAllSessions(userId) {
     "UPDATE auth_users SET token_version = token_version + 1 WHERE user_id = ?",
     [userId],
   );
+  await db.execute(
+    "UPDATE user_sessions SET revoked_at = NOW() WHERE user_id = ? AND revoked_at IS NULL",
+    [userId],
+  );
+}
+
+function hashSessionToken(token) {
+  return crypto.createHash("sha256").update(String(token)).digest("hex");
+}
+
+async function recordSession(userId, token, provider, userAgent) {
+  try {
+    await ensureAuthTables();
+    await db.execute(
+      `INSERT INTO user_sessions (token_hash, user_id, provider, user_agent, expires_at)
+       VALUES (?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL 7 DAY))`,
+      [
+        hashSessionToken(token),
+        userId,
+        String(provider || "session").slice(0, 30),
+        String(userAgent || "").slice(0, 255) || null,
+      ],
+    );
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(String(password), salt, 64).toString("hex");
+  return `scrypt$${salt}$${derived}`;
+}
+
+function verifyPassword(password, storedHash) {
+  const parts = String(storedHash || "").split("$");
+  if (parts.length !== 3 || parts[0] !== "scrypt") return false;
+  const [, salt, expected] = parts;
+  const derived = crypto.scryptSync(String(password), salt, 64);
+  const expectedBuffer = Buffer.from(expected, "hex");
+  return (
+    expectedBuffer.length === derived.length &&
+    crypto.timingSafeEqual(expectedBuffer, derived)
+  );
+}
+
+async function registerPassword(rawEmail, rawPassword, rawFullName) {
+  const email = String(rawEmail || "").trim().toLowerCase();
+  const password = String(rawPassword || "");
+  if (!EMAIL_PATTERN.test(email)) {
+    throw Object.assign(new Error("Valid email is required"), { statusCode: 400 });
+  }
+  if (password.length < 8) {
+    throw Object.assign(new Error("Password must be at least 8 characters"), {
+      statusCode: 400,
+    });
+  }
+  await ensureAuthTables();
+  const [existing] = await db.execute(
+    "SELECT user_id, password_hash FROM auth_users WHERE email = ?",
+    [email],
+  );
+  if (existing[0]?.password_hash) {
+    throw Object.assign(new Error("An account with this email already has a password"), {
+      statusCode: 409,
+    });
+  }
+  const userId = existing[0]?.user_id || deriveUserId(email);
+  const passwordHash = hashPassword(password);
+  if (existing[0]) {
+    await db.execute(
+      "UPDATE auth_users SET password_hash = ?, provider = 'password' WHERE user_id = ?",
+      [passwordHash, userId],
+    );
+  } else {
+    await db.execute(
+      `INSERT INTO auth_users (user_id, email, full_name, provider, password_hash)
+       VALUES (?, ?, ?, 'password', ?)`,
+      [userId, email, String(rawFullName || "").trim().slice(0, 150), passwordHash],
+    );
+  }
+  return await upsertAuthUser({ email, fullName: rawFullName, provider: "password" });
+}
+
+async function loginPassword(rawEmail, rawPassword) {
+  const email = String(rawEmail || "").trim().toLowerCase();
+  const password = String(rawPassword || "");
+  if (!EMAIL_PATTERN.test(email) || !password) {
+    throw Object.assign(new Error("Email and password are required"), { statusCode: 400 });
+  }
+  await ensureAuthTables();
+  const [rows] = await db.execute(
+    "SELECT user_id, password_hash FROM auth_users WHERE email = ?",
+    [email],
+  );
+  const row = rows[0];
+  if (!row || !row.password_hash || !verifyPassword(password, row.password_hash)) {
+    throw Object.assign(new Error("Invalid email or password"), { statusCode: 401 });
+  }
+  return await upsertAuthUser({ email, provider: "password" });
 }
 
 function hashEmailCode(email, code) {
@@ -409,17 +570,26 @@ async function verifyEmailCode(rawEmail, rawCode, rawFullName) {
 module.exports = {
   CREATE_AUTH_USERS,
   CREATE_AUTH_EMAIL_CODES,
+  CREATE_USER_OAUTH_ACCOUNTS,
+  CREATE_USER_SESSIONS,
   CODE_TTL_MINUTES,
+  hashSessionToken,
   getAuthProviders,
   getFrontendOrigin,
   getOAuthAuthorizeUrl,
   exchangeOAuthCode,
   fetchOAuthProfile,
   ensureAuthTables,
+  seedDefaultAdmins,
   upsertAuthUser,
   getAuthUser,
   isSessionValid,
+  recordSession,
   revokeAllSessions,
+  hashPassword,
+  verifyPassword,
+  registerPassword,
+  loginPassword,
   requestEmailCode,
   verifyEmailCode,
 };
