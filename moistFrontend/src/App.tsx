@@ -3,6 +3,7 @@ import LandingPage from "./components/landingPage";
 import Dashboard from "./components/dashboard";
 import SessionGate from "./components/sessionGate";
 import AuthCallback from "./components/authCallback";
+import { PrivacyPolicy, ServiceLink } from "./components/pages/legal";
 
 function gated(initialPage: string) {
   return (
@@ -25,6 +26,8 @@ export default function App() {
       <Route path="/help" element={gated("help")} />
       <Route path="/profile" element={gated("profile")} />
       <Route path="/dashboard/admin" element={gated("admin")} />
+      <Route path="/service-link" element={<ServiceLink />} />
+      <Route path="/privacy-policy" element={<PrivacyPolicy />} />
     </Routes>
   );
 }
